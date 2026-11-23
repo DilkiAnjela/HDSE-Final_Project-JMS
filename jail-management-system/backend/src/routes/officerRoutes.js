@@ -1,0 +1,50 @@
+const express = require('express');
+const router = express.Router();
+const officerController = require('../controllers/officerController');
+const { isAuthenticated } = require('../middleware/authenticate');
+const { requireRole } = require('../middleware/authorize');
+
+// Strict session authentication & role authorization for Prison Officer
+router.use(isAuthenticated);
+router.use(requireRole('PRISON_OFFICER'));
+
+// Operational Dashboard & Overview
+router.get('/statistics', officerController.getStatistics);
+router.get('/overview', officerController.getOverview);
+router.get('/profile', officerController.getOfficerProfile);
+
+// Prisoner Management
+router.get('/prisoners', officerController.getPrisoners);
+router.get('/prisoners/:id', officerController.getPrisonerById);
+router.post('/prisoners', officerController.registerPrisoner);
+
+// Cell & Accommodation
+router.get('/cells', officerController.getCells);
+
+// Daily Roll Call & Headcount
+router.get('/roll-call', officerController.getRollCall);
+router.post('/roll-call', officerController.saveRollCall);
+
+// Visitor Management
+router.get('/visitors', officerController.getVisitors);
+router.post('/visitors', officerController.registerVisitor);
+
+// Security & Incident Reporting
+router.get('/incidents', officerController.getIncidents);
+router.post('/incidents', officerController.createIncident);
+
+// Transfers Management
+router.get('/transfers', officerController.getTransfers);
+router.post('/transfers', officerController.requestTransfer);
+
+// Duty Tasks & Notifications
+router.get('/tasks', officerController.getTasks);
+router.patch('/tasks/:id', officerController.updateTaskStatus);
+router.get('/notifications', officerController.getNotifications);
+router.patch('/notifications/:id/read', officerController.markNotificationRead);
+
+// Rehabilitation Overview & Operational Reports
+router.get('/rehabilitation', officerController.getRehabilitation);
+router.get('/reports', officerController.getReports);
+
+module.exports = router;

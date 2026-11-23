@@ -1,0 +1,23 @@
+const { z } = require('zod');
+const { ALL_ROLES, ACCOUNT_STATUS } = require('../config/security');
+
+const createUserAccountSchema = z.object({
+  staffId: z.number().int().positive('Staff ID is required'),
+  username: z.string().min(3, 'Username must be at least 3 characters').max(50),
+  role: z.enum(ALL_ROLES)
+});
+
+const updateUserRoleSchema = z.object({
+  role: z.enum(ALL_ROLES)
+});
+
+const updateUserStatusSchema = z.object({
+  account_status: z.enum(Object.values(ACCOUNT_STATUS)).optional(),
+  unlock: z.boolean().optional()
+});
+
+module.exports = {
+  createUserAccountSchema,
+  updateUserRoleSchema,
+  updateUserStatusSchema
+};

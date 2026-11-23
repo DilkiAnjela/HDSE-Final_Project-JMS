@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy: #12304A;
+  --color-navy-light: #1E5A7A;
+  --color-aqua: #6FB8C8;
+  --color-bg: #F4F7F9;
+  --color-card: #FFFFFF;
+  --color-text: #1F2933;
+  --color-muted: #667085;
+  --color-border: #D9E2E8;
+  --color-danger: #C0392B;
+  --color-success: #2E7D5B;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-family: 'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    background-color: #F4F7F9;
+    color: #1F2933;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  input, select, textarea, button {
+    font-family: inherit;
+  }
+
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+  }
+}
