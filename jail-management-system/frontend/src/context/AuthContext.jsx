@@ -45,6 +45,13 @@ export function AuthProvider({ children }) {
     const handleSessionExpired = () => {
       setUser(null);
       setMfaChallenge(null);
+      // Redirect to login with session-expired notice
+      if (!window.location.pathname.startsWith('/login') &&
+          !window.location.pathname.startsWith('/forgot-password') &&
+          !window.location.pathname.startsWith('/reset-password') &&
+          !window.location.pathname.startsWith('/activate')) {
+        window.location.href = '/login?reason=session_expired';
+      }
     };
     window.addEventListener('auth:session-expired', handleSessionExpired);
     return () => {

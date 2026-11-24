@@ -3,8 +3,10 @@ const helmet = require('helmet');
 const cors = require('cors');
 require('dotenv').config();
 
+const crypto = require('crypto');
 const { sessionMiddleware } = require('./config/session');
 const { csrfProtection, isOriginAllowed } = require('./middleware/csrfProtection');
+const { notFoundHandler } = require('./middleware/notFoundHandler');
 const { errorHandler } = require('./middleware/errorHandler');
 
 const authRoutes = require('./routes/authRoutes');
@@ -41,6 +43,13 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Correlation ID & Request Tracking Middleware
+app.use((req, res, next) => {
+  req.id = req.headers['x-request-id'] || crypto.randomUUID();
+  res.setHeader('X-Request-Id', req.id);
+  next();
+});
+
 // Persistent MySQL Session Middleware
 app.use(sessionMiddleware);
 
@@ -68,7 +77,8 @@ app.use('/api/legal', legalRoutes);
 app.use('/api/medical', medicalRoutes);
 app.use('/api/rehabilitation', rehabilitationRoutes);
 
-// Centralized Error Handling
+// 404 Catch-All & Centralized Error Handling
+app.use(notFoundHandler);
 app.use(errorHandler);
 
 module.exports = app;

@@ -11,6 +11,8 @@ import {
   DEPARTMENT_OPTIONS, DESIGNATION_OPTIONS, GENDER_OPTIONS,
   EMPLOYMENT_STATUS_OPTIONS, ROLE_OPTIONS
 } from '../../utils/constants';
+import FieldError from '../../components/common/FieldError';
+import { validateEmail, validatePhone } from '../../utils/validation';
 
 export default function StaffForm() {
   const { id } = useParams();
@@ -40,6 +42,7 @@ export default function StaffForm() {
   const [initialLoading, setInitialLoading] = useState(isEditMode);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
 
   useEffect(() => {
     if (!isEditMode) return;
@@ -85,12 +88,40 @@ export default function StaffForm() {
       ...prev,
       [name]: type === 'checkbox' ? checked : value
     }));
+    if (fieldErrors[name]) {
+      setFieldErrors((prev) => ({ ...prev, [name]: null }));
+    }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setSuccess('');
+    setFieldErrors({});
+
+    const errors = {};
+    if (!formData.full_name?.trim()) errors.full_name = 'Full legal name is required.';
+    if (!formData.NIC?.trim()) errors.NIC = 'National Identity Card (NIC) is required.';
+    if (!formData.date_of_birth) errors.date_of_birth = 'Date of birth is required.';
+    if (formData.phone) {
+      const phoneErr = validatePhone(formData.phone);
+      if (phoneErr) errors.phone = phoneErr;
+    }
+    if (formData.email) {
+      const emailErr = validateEmail(formData.email);
+      if (emailErr) errors.email = emailErr;
+    }
+    if (formData.createAccount) {
+      if (!formData.username?.trim()) errors.username = 'Username is required for user account creation.';
+      if (!formData.role) errors.role = 'Security role is required.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      setError('Please resolve the highlighted field errors before submitting.');
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -220,10 +251,11 @@ export default function StaffForm() {
                 name="NIC"
                 value={formData.NIC}
                 onChange={handleChange}
-                className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] focus:ring-2 focus:ring-[#6FB8C8]/20"
+                className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] focus:ring-2 focus:ring-[#6FB8C8]/20 ${fieldErrors.NIC ? 'border-red-400' : 'border-[#D9E2E8]'}`}
                 placeholder="e.g. 199012345678 or 901234567V"
                 required
               />
+              <FieldError error={fieldErrors.NIC} />
             </div>
 
             <div className="md:col-span-2">
@@ -235,10 +267,11 @@ export default function StaffForm() {
                 name="full_name"
                 value={formData.full_name}
                 onChange={handleChange}
-                className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] focus:ring-2 focus:ring-[#6FB8C8]/20"
+                className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] focus:ring-2 focus:ring-[#6FB8C8]/20 ${fieldErrors.full_name ? 'border-red-400' : 'border-[#D9E2E8]'}`}
                 placeholder="e.g. Bandara K. D. M."
                 required
               />
+              <FieldError error={fieldErrors.full_name} />
             </div>
 
             <div>
@@ -250,9 +283,10 @@ export default function StaffForm() {
                 name="date_of_birth"
                 value={formData.date_of_birth}
                 onChange={handleChange}
-                className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] focus:ring-2 focus:ring-[#6FB8C8]/20"
+                className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] focus:ring-2 focus:ring-[#6FB8C8]/20 ${fieldErrors.date_of_birth ? 'border-red-400' : 'border-[#D9E2E8]'}`}
                 required
               />
+              <FieldError error={fieldErrors.date_of_birth} />
             </div>
 
             <div>
@@ -369,9 +403,10 @@ export default function StaffForm() {
                 name="email"
                 value={formData.email}
                 onChange={handleChange}
-                className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8]"
+                className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] ${fieldErrors.email ? 'border-red-400' : 'border-[#D9E2E8]'}`}
                 placeholder="officer@jail.gov.lk"
               />
+              <FieldError error={fieldErrors.email} />
               <p className="text-[11px] text-[#667085] mt-1">Required if you intend to send account activation invitations.</p>
             </div>
 
@@ -384,9 +419,10 @@ export default function StaffForm() {
                 name="phone"
                 value={formData.phone}
                 onChange={handleChange}
-                className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8]"
+                className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] ${fieldErrors.phone ? 'border-red-400' : 'border-[#D9E2E8]'}`}
                 placeholder="07X XXXXXXX"
               />
+              <FieldError error={fieldErrors.phone} />
             </div>
           </div>
         </div>
@@ -432,10 +468,11 @@ export default function StaffForm() {
                       name="username"
                       value={formData.username}
                       onChange={handleChange}
-                      className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] font-mono text-[#12304A] focus:border-[#6FB8C8]"
+                      className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] font-mono text-[#12304A] focus:border-[#6FB8C8] ${fieldErrors.username ? 'border-red-400' : 'border-[#D9E2E8]'}`}
                       placeholder="e.g. kbandara"
                       required={formData.createAccount}
                     />
+                    <FieldError error={fieldErrors.username} />
                   </div>
 
                   <div>
@@ -446,13 +483,14 @@ export default function StaffForm() {
                       name="role"
                       value={formData.role}
                       onChange={handleChange}
-                      className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8]"
+                      className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] ${fieldErrors.role ? 'border-red-400' : 'border-[#D9E2E8]'}`}
                       required={formData.createAccount}
                     >
                       {ROLE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
                       ))}
                     </select>
+                    <FieldError error={fieldErrors.role} />
                   </div>
                 </div>
               </div>

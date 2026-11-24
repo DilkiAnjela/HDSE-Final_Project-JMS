@@ -26,6 +26,7 @@ export default function Login({ defaultPortal = null }) {
   // Determine initial portal based on props, URL path, or search query
   const searchParams = new URLSearchParams(location.search);
   const portalParam = searchParams.get('portal');
+  const reasonParam = searchParams.get('reason');
 
   const getInitialPortal = () => {
     if (defaultPortal) return defaultPortal;
@@ -42,7 +43,13 @@ export default function Login({ defaultPortal = null }) {
   const [showPassword, setShowPassword] = useState(false);
   const [designationsList, setDesignationsList] = useState([]);
   const [loadingDesignations, setLoadingDesignations] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(() => {
+    // Show session-expired notice when redirected from expired session
+    const reason = new URLSearchParams(window.location.search).get('reason');
+    return reason === 'session_expired'
+      ? 'Your session has expired. Please sign in again to continue.'
+      : '';
+  });
   const [loading, setLoading] = useState(false);
 
   // Sync state if route changes
@@ -98,6 +105,15 @@ export default function Login({ defaultPortal = null }) {
     e.preventDefault();
     setError('');
 
+    // Frontend validation before submitting to backend
+    if (!username.trim()) {
+      setError('Please enter your username or email address.');
+      return;
+    }
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
     if (activePortal === 'STAFF' && !designation) {
       setError('Please select your assigned staff designation.');
       return;

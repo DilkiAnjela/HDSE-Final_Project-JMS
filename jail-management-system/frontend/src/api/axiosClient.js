@@ -86,14 +86,32 @@ axiosClient.interceptors.response.use(
       if (status === 401 && !error.config.url.includes('/auth/login') && !error.config.url.includes('/auth/me')) {
         window.dispatchEvent(new CustomEvent('auth:session-expired'));
       }
+      if (status === 429) {
+        return Promise.reject(new Error('Too many requests. Please slow down and try again later.'));
+      }
+      if (status === 503) {
+        return Promise.reject(new Error(data?.message || data?.error || 'Service is temporarily unavailable. Please try again later.'));
+      }
+
       const message =
-        (data?.details && Array.isArray(data.details) && data.details.length > 0)
-          ? data.details[0].message
-          : (data?.error || data?.message || 'An unexpected error occurred.');
-      return Promise.reject(new Error(message));
+        (data?.errors && Array.isArray(data.errors) && data.errors.length > 0)
+          ? data.errors[0].message
+          : (data?.details && Array.isArray(data.details) && data.details.length > 0)
+            ? data.details[0].message
+            : (data?.message || data?.error || 'An unexpected error occurred.');
+
+      const enrichedError = new Error(message);
+      enrichedError.status = status;
+      enrichedError.errorCode = data?.errorCode;
+      enrichedError.errors = data?.errors || data?.details || [];
+      enrichedError.requestId = data?.requestId;
+      return Promise.reject(enrichedError);
+    }
+    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
+      return Promise.reject(new Error('Request timed out. Please verify your connection and try again.'));
     }
     if (error.request) {
-      return Promise.reject(new Error('Unable to connect to server. Please check your network.'));
+      return Promise.reject(new Error('Unable to connect to the server. Please check your connection and try again.'));
     }
     return Promise.reject(error);
   }

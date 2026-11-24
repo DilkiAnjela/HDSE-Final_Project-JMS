@@ -5,6 +5,8 @@ const router = express.Router();
 const medicalController = require('../controllers/medicalController');
 const { isAuthenticated } = require('../middleware/authenticate');
 const { requireRole } = require('../middleware/authorize');
+const { validateParams, validateQuery } = require('../middleware/validate');
+const { idParamSchema, paginationQuerySchema } = require('../validators/commonValidator');
 
 // Enforce authentication & Medical Officer role for all medical endpoints
 router.use(isAuthenticated);
@@ -17,42 +19,42 @@ router.get('/profile', medicalController.getProfile);
 router.get('/inmates', medicalController.getInmates);
 
 // Prisoner Medical Records
-router.get('/records', medicalController.listMedicalRecords);
-router.get('/records/:id', medicalController.getMedicalRecord);
+router.get('/records', validateQuery(paginationQuerySchema), medicalController.listMedicalRecords);
+router.get('/records/:id', validateParams(idParamSchema), medicalController.getMedicalRecord);
 router.post('/records', medicalController.createMedicalRecord);
-router.put('/records/:id', medicalController.updateMedicalRecord);
+router.put('/records/:id', validateParams(idParamSchema), medicalController.updateMedicalRecord);
 
 // Health Assessments
-router.get('/assessments', medicalController.listAssessments);
+router.get('/assessments', validateQuery(paginationQuerySchema), medicalController.listAssessments);
 router.post('/assessments', medicalController.createAssessment);
 
 // Inmate Chronological Medical History
 router.get('/history/:inmateId', medicalController.getInmateMedicalHistory);
 
 // Appointments
-router.get('/appointments', medicalController.listAppointments);
+router.get('/appointments', validateQuery(paginationQuerySchema), medicalController.listAppointments);
 router.post('/appointments', medicalController.scheduleAppointment);
-router.put('/appointments/:id', medicalController.updateAppointmentStatus);
+router.put('/appointments/:id', validateParams(idParamSchema), medicalController.updateAppointmentStatus);
 
 // Medications
-router.get('/medications', medicalController.listMedications);
+router.get('/medications', validateQuery(paginationQuerySchema), medicalController.listMedications);
 router.post('/medications', medicalController.prescribeMedication);
-router.put('/medications/:id', medicalController.updateMedicationStatus);
+router.put('/medications/:id', validateParams(idParamSchema), medicalController.updateMedicationStatus);
 
 // Treatments
-router.get('/treatments', medicalController.listTreatments);
+router.get('/treatments', validateQuery(paginationQuerySchema), medicalController.listTreatments);
 router.post('/treatments', medicalController.createTreatment);
-router.put('/treatments/:id', medicalController.updateTreatment);
+router.put('/treatments/:id', validateParams(idParamSchema), medicalController.updateTreatment);
 
 // Emergencies
-router.get('/emergencies', medicalController.listEmergencies);
+router.get('/emergencies', validateQuery(paginationQuerySchema), medicalController.listEmergencies);
 router.post('/emergencies', medicalController.createEmergency);
-router.put('/emergencies/:id', medicalController.updateEmergency);
+router.put('/emergencies/:id', validateParams(idParamSchema), medicalController.updateEmergency);
 
 // Hospital Referrals
-router.get('/referrals', medicalController.listReferrals);
+router.get('/referrals', validateQuery(paginationQuerySchema), medicalController.listReferrals);
 router.post('/referrals', medicalController.createReferral);
-router.put('/referrals/:id', medicalController.updateReferral);
+router.put('/referrals/:id', validateParams(idParamSchema), medicalController.updateReferral);
 
 // Reports
 router.get('/reports', medicalController.getReports);

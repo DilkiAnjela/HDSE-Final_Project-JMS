@@ -3,6 +3,14 @@ const router = express.Router();
 const officerController = require('../controllers/officerController');
 const { isAuthenticated } = require('../middleware/authenticate');
 const { requireRole } = require('../middleware/authorize');
+const { validateBody, validateParams, validateQuery } = require('../middleware/validate');
+const { idParamSchema, paginationQuerySchema } = require('../validators/commonValidator');
+const {
+  registerPrisonerSchema,
+  registerVisitorSchema,
+  createIncidentSchema,
+  requestTransferSchema
+} = require('../validators/officerValidator');
 
 // Strict session authentication & role authorization for Prison Officer
 router.use(isAuthenticated);
@@ -14,9 +22,9 @@ router.get('/overview', officerController.getOverview);
 router.get('/profile', officerController.getOfficerProfile);
 
 // Prisoner Management
-router.get('/prisoners', officerController.getPrisoners);
-router.get('/prisoners/:id', officerController.getPrisonerById);
-router.post('/prisoners', officerController.registerPrisoner);
+router.get('/prisoners', validateQuery(paginationQuerySchema), officerController.getPrisoners);
+router.get('/prisoners/:id', validateParams(idParamSchema), officerController.getPrisonerById);
+router.post('/prisoners', validateBody(registerPrisonerSchema), officerController.registerPrisoner);
 
 // Cell & Accommodation
 router.get('/cells', officerController.getCells);
@@ -26,22 +34,22 @@ router.get('/roll-call', officerController.getRollCall);
 router.post('/roll-call', officerController.saveRollCall);
 
 // Visitor Management
-router.get('/visitors', officerController.getVisitors);
-router.post('/visitors', officerController.registerVisitor);
+router.get('/visitors', validateQuery(paginationQuerySchema), officerController.getVisitors);
+router.post('/visitors', validateBody(registerVisitorSchema), officerController.registerVisitor);
 
 // Security & Incident Reporting
-router.get('/incidents', officerController.getIncidents);
-router.post('/incidents', officerController.createIncident);
+router.get('/incidents', validateQuery(paginationQuerySchema), officerController.getIncidents);
+router.post('/incidents', validateBody(createIncidentSchema), officerController.createIncident);
 
 // Transfers Management
-router.get('/transfers', officerController.getTransfers);
-router.post('/transfers', officerController.requestTransfer);
+router.get('/transfers', validateQuery(paginationQuerySchema), officerController.getTransfers);
+router.post('/transfers', validateBody(requestTransferSchema), officerController.requestTransfer);
 
 // Duty Tasks & Notifications
-router.get('/tasks', officerController.getTasks);
-router.patch('/tasks/:id', officerController.updateTaskStatus);
+router.get('/tasks', validateQuery(paginationQuerySchema), officerController.getTasks);
+router.patch('/tasks/:id', validateParams(idParamSchema), officerController.updateTaskStatus);
 router.get('/notifications', officerController.getNotifications);
-router.patch('/notifications/:id/read', officerController.markNotificationRead);
+router.patch('/notifications/:id/read', validateParams(idParamSchema), officerController.markNotificationRead);
 
 // Rehabilitation Overview & Operational Reports
 router.get('/rehabilitation', officerController.getRehabilitation);
