@@ -24,6 +24,7 @@ import OfficerDashboard from './pages/OfficerDashboard';
 import LegalDashboard from './pages/legal/LegalDashboard';
 import MedicalDashboard from './pages/medical/MedicalDashboard';
 import RehabilitationDashboard from './pages/rehabilitation/RehabilitationDashboard';
+import ReportsPage from './pages/reports/ReportsPage';
 import Unauthorized from './pages/Unauthorized';
 
 // Route Guards
@@ -158,6 +159,54 @@ function AppRoutes() {
       />
 
       {/* Authenticated Common Profile & Security */}
+      <Route
+        path="/reports"
+        element={
+          <ProtectedRoute allowedRoles={['SYSTEM_ADMIN', 'PRISON_OFFICER', 'LEGAL_OFFICER', 'MEDICAL_OFFICER', 'REHABILITATION_OFFICER']}>
+            <ReportsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/reports"
+        element={
+          <ProtectedRoute allowedRoles={['SYSTEM_ADMIN']}>
+            <ReportsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/officer/reports"
+        element={
+          <ProtectedRoute allowedRoles={['PRISON_OFFICER']}>
+            <ReportsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/legal/reports"
+        element={
+          <ProtectedRoute allowedRoles={['LEGAL_OFFICER']}>
+            <ReportsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/medical/reports"
+        element={
+          <ProtectedRoute allowedRoles={['MEDICAL_OFFICER']}>
+            <ReportsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/rehabilitation/reports"
+        element={
+          <ProtectedRoute allowedRoles={['REHABILITATION_OFFICER']}>
+            <ReportsPage />
+          </ProtectedRoute>
+        }
+      />
       <Route
         path="/profile"
         element={

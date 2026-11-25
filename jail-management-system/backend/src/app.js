@@ -18,6 +18,7 @@ const officerRoutes = require('./routes/officerRoutes');
 const legalRoutes = require('./routes/legalRoutes');
 const medicalRoutes = require('./routes/medicalRoutes');
 const rehabilitationRoutes = require('./routes/rehabilitationRoutes');
+const reportRoutes = require('./routes/reportRoutes');
 const { checkDatabaseHealth } = require('./config/database');
 
 const app = express();
@@ -76,6 +77,7 @@ app.use('/api/officer', officerRoutes);
 app.use('/api/legal', legalRoutes);
 app.use('/api/medical', medicalRoutes);
 app.use('/api/rehabilitation', rehabilitationRoutes);
+app.use('/api/reports', reportRoutes);
 
 // 404 Catch-All & Centralized Error Handling
 app.use(notFoundHandler);
