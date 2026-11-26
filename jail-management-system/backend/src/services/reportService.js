@@ -4,6 +4,7 @@ const pool = require('../config/database');
 const { logAuditEvent } = require('./auditService');
 const { generateReportPdf } = require('../utils/reportPdfGenerator');
 const { generateReportExcel } = require('../utils/reportExcelGenerator');
+const { generateNextCode } = require('./idGeneratorService');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
@@ -33,7 +34,6 @@ const REPORT_CATALOG = {
       { value: 'PRISONER_ADMISSIONS', label: 'Prisoner Admissions', category: 'Prisoners' },
       { value: 'CELL_OCCUPANCY', label: 'Cell Occupancy Report', category: 'Accommodation' },
       { value: 'VISITATION_LOG', label: 'Visitation Log', category: 'Visitors' },
-      { value: 'ROLL_CALL_REPORT', label: 'Roll Call Report', category: 'Daily Operations' },
       { value: 'INCIDENT_LOG', label: 'Incident Log', category: 'Security' },
       { value: 'TRANSFER_LOG', label: 'Transfer Log', category: 'Transfers' }
     ]
@@ -45,30 +45,20 @@ const REPORT_CATALOG = {
       { value: 'UPCOMING_HEARINGS', label: 'Upcoming Hearings', category: 'Hearings' },
       { value: 'COMPLETED_HEARINGS', label: 'Completed Hearings', category: 'Hearings' },
       { value: 'COURT_ORDERS', label: 'Court Orders', category: 'Documents' },
-      { value: 'SENTENCE_SUMMARY', label: 'Sentence Summary', category: 'Sentencing' },
-      { value: 'LEGAL_AID_ALLOCATION', label: 'Legal Aid Allocation', category: 'Representation' }
+      { value: 'SENTENCE_SUMMARY', label: 'Sentence Summary', category: 'Sentencing' }
     ]
   },
   MEDICAL_OFFICER: {
     label: 'Medical Reports',
     types: [
-      { value: 'MEDICAL_APPOINTMENTS', label: 'Medical Appointments', category: 'Appointments' },
-      { value: 'MEDICAL_ASSESSMENTS', label: 'Medical Assessments', category: 'Assessments' },
-      { value: 'TREATMENT_LOG', label: 'Treatment Log', category: 'Treatments' },
-      { value: 'MEDICATION_PRESCRIPTIONS', label: 'Medication Prescriptions', category: 'Medications' },
-      { value: 'MEDICAL_EMERGENCIES', label: 'Medical Emergencies', category: 'Emergencies' },
-      { value: 'HOSPITAL_REFERRALS', label: 'Hospital Referrals', category: 'Referrals' }
+      { value: 'TREATMENT_LOG', label: 'Treatment Log', category: 'Treatments' }
     ]
   },
   REHABILITATION_OFFICER: {
     label: 'Rehabilitation Reports',
     types: [
       { value: 'PROGRAMME_LIST', label: 'Programme List', category: 'Programmes' },
-      { value: 'PROGRAMME_ENROLLMENT', label: 'Programme Enrollment', category: 'Programmes' },
-      { value: 'COUNSELLING_SUMMARY', label: 'Counselling Summary', category: 'Counselling' },
-      { value: 'BEHAVIOURAL_ASSESSMENTS', label: 'Behavioural Assessments', category: 'Assessments' },
-      { value: 'ATTENDANCE_REPORT', label: 'Attendance Report', category: 'Attendance' },
-      { value: 'REINTEGRATION_PLANS', label: 'Reintegration Plans', category: 'Reintegration' }
+      { value: 'PROGRAMME_ENROLLMENT', label: 'Programme Enrollment', category: 'Programmes' }
     ]
   }
 };
@@ -217,7 +207,7 @@ const dataEngines = {
     const [[{ totalStaff }]] = await pool.query(`SELECT COUNT(*) AS totalStaff FROM staff WHERE status = 'ACTIVE' ${pWhere}`, pParams);
     const [[{ totalIncidents }]] = await pool.query(`SELECT COUNT(*) AS totalIncidents FROM incident WHERE incident_date BETWEEN ? AND ? ${pWhere}`, [start, end, ...pParams]);
     const [[{ totalVisits }]] = await pool.query(`SELECT COUNT(*) AS totalVisits FROM visit WHERE visit_date BETWEEN ? AND ? ${pWhere}`, [start, end, ...pParams]);
-    const [[{ totalTransfers }]] = await pool.query(`SELECT COUNT(*) AS totalTransfers FROM prisontransfer WHERE created_at BETWEEN ? AND ? ${prisonId ? 'AND (prison_id = ? OR to_prison_id = ?)' : ''}`, [start, end, ...(prisonId ? [prisonId, prisonId] : [])]);
+    const [[{ totalTransfers }]] = await pool.query(`SELECT COUNT(*) AS totalTransfers FROM prison_transfer WHERE created_at BETWEEN ? AND ? ${prisonId ? 'AND (from_prison_id = ? OR to_prison_id = ?)' : ''}`, [start, end, ...(prisonId ? [prisonId, prisonId] : [])]);
 
     const rows = [
       { metric: 'Active Inmates', value: totalInmates },
@@ -245,7 +235,7 @@ const dataEngines = {
     const [rows] = await pool.query(
       `SELECT i.inmate_number, i.full_name, i.gender, i.date_of_birth, i.admission_date,
               i.legal_status, i.inmate_status, c.block, c.cell_number
-       FROM inmate i LEFT JOIN cellassignment ca ON i.inmate_id = ca.inmate_id AND ca.status = 'ACTIVE'
+       FROM inmate i LEFT JOIN cell_assignment ca ON i.inmate_id = ca.inmate_id AND ca.status = 'ACTIVE'
        LEFT JOIN cell c ON ca.cell_id = c.cell_id
        WHERE ${where.join(' AND ')}
        ORDER BY i.full_name`, params
@@ -284,7 +274,7 @@ const dataEngines = {
     const [rows] = await pool.query(
       `SELECT c.cell_id, c.block, c.cell_number, c.cell_type, c.capacity, c.status,
               COUNT(ca.assignment_id) AS current_occupancy
-       FROM cell c LEFT JOIN cellassignment ca ON c.cell_id = ca.cell_id AND ca.status = 'ACTIVE'
+       FROM cell c LEFT JOIN cell_assignment ca ON c.cell_id = ca.cell_id AND ca.status = 'ACTIVE'
        WHERE c.prison_id = ?
        GROUP BY c.cell_id ORDER BY c.block, c.cell_number`, [prisonId]
     );
@@ -319,24 +309,13 @@ const dataEngines = {
     };
   },
 
-  async ROLL_CALL_REPORT({ prisonId, startDate, endDate }) {
-    const start = startDate || new Date().toISOString().split('T')[0];
-    const end = endDate || start;
-    const [rows] = await pool.query(
-      `SELECT rc.roll_call_id, rc.roll_call_date, rc.shift, rc.attendance_status, rc.remarks,
-              i.inmate_number, i.full_name AS inmate_name, c.block, c.cell_number
-       FROM daily_roll_call rc
-       JOIN inmate i ON rc.inmate_id = i.inmate_id
-       LEFT JOIN cell c ON rc.cell_id = c.cell_id
-       WHERE rc.prison_id = ? AND rc.roll_call_date BETWEEN ? AND ?
-       ORDER BY rc.roll_call_date DESC, c.block, c.cell_number`, [prisonId, start, end]
-    );
+  async ROLL_CALL_REPORT() {
     return {
-      title: 'Roll Call Report',
-      columns: ['Date', 'Shift', 'Inmate No', 'Inmate Name', 'Block', 'Cell', 'Status', 'Remarks'],
-      keys: ['roll_call_date', 'shift', 'inmate_number', 'inmate_name', 'block', 'cell_number', 'attendance_status', 'remarks'],
-      rows,
-      summary: { totalEntries: rows.length, present: rows.filter(r => r.attendance_status === 'PRESENT').length, absent: rows.filter(r => r.attendance_status === 'ABSENT').length }
+      title: 'Roll Call Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Roll call entity has been removed from the system.' }
     };
   },
 
@@ -363,7 +342,7 @@ const dataEngines = {
   },
 
   async TRANSFER_LOG({ prisonId, startDate, endDate }) {
-    const where = ['(pt.prison_id = ? OR pt.to_prison_id = ?)'];
+    const where = ['(pt.from_prison_id = ? OR pt.to_prison_id = ?)'];
     const params = [prisonId, prisonId];
     if (startDate) { where.push('pt.created_at >= ?'); params.push(startDate); }
     if (endDate) { where.push('pt.created_at <= ?'); params.push(endDate + ' 23:59:59'); }
@@ -371,9 +350,9 @@ const dataEngines = {
       `SELECT pt.transfer_id, i.inmate_number, i.full_name AS inmate_name,
               pf.prison_name AS from_prison, pto.prison_name AS to_prison,
               pt.transfer_status, pt.transfer_reason, pt.created_at
-       FROM prisontransfer pt
+       FROM prison_transfer pt
        JOIN inmate i ON pt.inmate_id = i.inmate_id
-       LEFT JOIN prison pf ON pt.prison_id = pf.prison_id
+       LEFT JOIN prison pf ON pt.from_prison_id = pf.prison_id
        LEFT JOIN prison pto ON pt.to_prison_id = pto.prison_id
        WHERE ${where.join(' AND ')}
        ORDER BY pt.created_at DESC`, params
@@ -500,70 +479,34 @@ const dataEngines = {
     };
   },
 
-  async LEGAL_AID_ALLOCATION({ prisonId }) {
-    const where = [];
-    const params = [];
-    if (prisonId) { where.push('(lr.prison_id = ? OR lr.prison_id IS NULL)'); params.push(prisonId); }
-    const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
-    const [rows] = await pool.query(
-      `SELECT lr.representation_id, lr.representation_type, lr.lawyer_name, lr.organization,
-              lr.status, lr.assigned_date, i.inmate_number, i.full_name AS inmate_name
-       FROM legal_representation lr
-       JOIN inmate i ON lr.inmate_id = i.inmate_id
-       ${whereSql}
-       ORDER BY lr.assigned_date DESC`, params
-    );
+  async LEGAL_AID_ALLOCATION() {
     return {
-      title: 'Legal Aid Allocation Report',
-      columns: ['ID', 'Type', 'Lawyer', 'Organization', 'Status', 'Assigned Date', 'Inmate No', 'Inmate Name'],
-      keys: ['representation_id', 'representation_type', 'lawyer_name', 'organization', 'status', 'assigned_date', 'inmate_number', 'inmate_name'],
-      rows,
-      summary: { totalAllocations: rows.length, active: rows.filter(r => r.status === 'ACTIVE').length }
+      title: 'Legal Aid Allocation Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
   // ─── MEDICAL OFFICER ───
-  async MEDICAL_APPOINTMENTS({ prisonId, startDate, endDate }) {
-    const start = startDate || new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
-    const end = endDate || new Date().toISOString().split('T')[0];
-    const [rows] = await pool.query(
-      `SELECT a.appointment_id, a.appointment_date, a.appointment_time, a.appointment_type, a.status,
-              a.reason, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS officer_name
-       FROM medical_appointment a
-       JOIN inmate i ON a.inmate_id = i.inmate_id
-       JOIN staff s ON a.medical_officer_id = s.staff_id
-       WHERE a.prison_id = ? AND a.appointment_date BETWEEN ? AND ?
-       ORDER BY a.appointment_date DESC`, [prisonId, start, end]
-    );
+  async MEDICAL_APPOINTMENTS() {
     return {
-      title: 'Medical Appointments Report',
-      columns: ['ID', 'Date', 'Time', 'Type', 'Status', 'Reason', 'Inmate No', 'Inmate Name', 'Officer'],
-      keys: ['appointment_id', 'appointment_date', 'appointment_time', 'appointment_type', 'status', 'reason', 'inmate_number', 'inmate_name', 'officer_name'],
-      rows,
-      summary: { total: rows.length, completed: rows.filter(r => r.status === 'COMPLETED').length, scheduled: rows.filter(r => r.status === 'SCHEDULED').length }
+      title: 'Medical Appointments Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
-  async MEDICAL_ASSESSMENTS({ prisonId, startDate, endDate }) {
-    const start = startDate || '2026-01-01';
-    const end = endDate || new Date().toISOString().split('T')[0];
-    const [rows] = await pool.query(
-      `SELECT a.assessment_id, a.assessment_date, a.assessment_type, a.bmi, a.blood_pressure,
-              a.overall_health_status, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS assessor_name
-       FROM medical_assessment a
-       JOIN inmate i ON a.inmate_id = i.inmate_id
-       JOIN staff s ON a.assessed_by = s.staff_id
-       WHERE a.prison_id = ? AND a.assessment_date BETWEEN ? AND ?
-       ORDER BY a.assessment_date DESC`, [prisonId, start, end]
-    );
+  async MEDICAL_ASSESSMENTS() {
     return {
-      title: 'Medical Assessments Report',
-      columns: ['ID', 'Date', 'Type', 'BMI', 'BP', 'Health Status', 'Inmate No', 'Inmate Name', 'Assessor'],
-      keys: ['assessment_id', 'assessment_date', 'assessment_type', 'bmi', 'blood_pressure', 'overall_health_status', 'inmate_number', 'inmate_name', 'assessor_name'],
-      rows,
-      summary: { totalAssessments: rows.length }
+      title: 'Medical Assessments Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
@@ -589,69 +532,33 @@ const dataEngines = {
     };
   },
 
-  async MEDICATION_PRESCRIPTIONS({ prisonId, startDate, endDate }) {
-    const start = startDate || '2026-01-01';
-    const end = endDate || new Date().toISOString().split('T')[0];
-    const [rows] = await pool.query(
-      `SELECT m.medication_id, m.medication_name, m.dosage, m.frequency, m.start_date, m.end_date, m.status,
-              i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS prescribed_by
-       FROM medical_medication m
-       JOIN inmate i ON m.inmate_id = i.inmate_id
-       JOIN staff s ON m.prescribed_by = s.staff_id
-       WHERE m.prison_id = ? AND m.start_date BETWEEN ? AND ?
-       ORDER BY m.start_date DESC`, [prisonId, start, end]
-    );
+  async MEDICATION_PRESCRIPTIONS() {
     return {
-      title: 'Medication Prescriptions Report',
-      columns: ['ID', 'Medication', 'Dosage', 'Frequency', 'Start', 'End', 'Status', 'Inmate No', 'Inmate Name', 'Prescribed By'],
-      keys: ['medication_id', 'medication_name', 'dosage', 'frequency', 'start_date', 'end_date', 'status', 'inmate_number', 'inmate_name', 'prescribed_by'],
-      rows,
-      summary: { total: rows.length, active: rows.filter(r => r.status === 'ACTIVE').length }
+      title: 'Medication Prescriptions Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
-  async MEDICAL_EMERGENCIES({ prisonId, startDate, endDate }) {
-    const start = startDate || '2026-01-01';
-    const end = endDate || new Date().toISOString().split('T')[0];
-    const [rows] = await pool.query(
-      `SELECT e.emergency_id, e.emergency_type, e.priority, e.status, e.reported_at, e.description,
-              i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS reported_by_name
-       FROM medical_emergency e
-       JOIN inmate i ON e.inmate_id = i.inmate_id
-       JOIN staff s ON e.reported_by = s.staff_id
-       WHERE e.prison_id = ? AND DATE(e.reported_at) BETWEEN ? AND ?
-       ORDER BY e.reported_at DESC`, [prisonId, start, end]
-    );
+  async MEDICAL_EMERGENCIES() {
     return {
-      title: 'Medical Emergencies Report',
-      columns: ['ID', 'Type', 'Priority', 'Status', 'Reported At', 'Inmate No', 'Inmate Name', 'Reported By'],
-      keys: ['emergency_id', 'emergency_type', 'priority', 'status', 'reported_at', 'inmate_number', 'inmate_name', 'reported_by_name'],
-      rows,
-      summary: { total: rows.length, critical: rows.filter(r => r.priority === 'CRITICAL').length, resolved: rows.filter(r => r.status === 'RESOLVED' || r.status === 'CLOSED').length }
+      title: 'Medical Emergencies Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
-  async HOSPITAL_REFERRALS({ prisonId, startDate, endDate }) {
-    const start = startDate || '2026-01-01';
-    const end = endDate || new Date().toISOString().split('T')[0];
-    const [rows] = await pool.query(
-      `SELECT r.referral_id, r.referral_date, r.hospital_name, r.department, r.reason, r.status,
-              i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS referred_by_name
-       FROM medical_referral r
-       JOIN inmate i ON r.inmate_id = i.inmate_id
-       JOIN staff s ON r.referred_by = s.staff_id
-       WHERE r.prison_id = ? AND r.referral_date BETWEEN ? AND ?
-       ORDER BY r.referral_date DESC`, [prisonId, start, end]
-    );
+  async HOSPITAL_REFERRALS() {
     return {
-      title: 'Hospital Referrals Report',
-      columns: ['ID', 'Date', 'Hospital', 'Department', 'Reason', 'Status', 'Inmate No', 'Inmate Name', 'Referred By'],
-      keys: ['referral_id', 'referral_date', 'hospital_name', 'department', 'reason', 'status', 'inmate_number', 'inmate_name', 'referred_by_name'],
-      rows,
-      summary: { total: rows.length, pending: rows.filter(r => r.status === 'PENDING').length, completed: rows.filter(r => r.status === 'COMPLETED').length }
+      title: 'Hospital Referrals Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
@@ -702,93 +609,43 @@ const dataEngines = {
     };
   },
 
-  async COUNSELLING_SUMMARY({ prisonId, startDate, endDate }) {
-    const start = startDate || '2026-01-01';
-    const end = endDate || new Date().toISOString().split('T')[0];
-    const [rows] = await pool.query(
-      `SELECT cs.session_id, cs.session_date, cs.session_type, cs.status,
-              i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS officer_name
-       FROM rehab_counselling_session cs
-       JOIN inmate i ON cs.inmate_id = i.inmate_id
-       JOIN staff s ON cs.officer_id = s.staff_id
-       WHERE cs.prison_id = ? AND cs.session_date BETWEEN ? AND ?
-       ORDER BY cs.session_date DESC`, [prisonId, start, end]
-    );
+  async COUNSELLING_SUMMARY() {
     return {
-      title: 'Counselling Summary Report',
-      columns: ['Session ID', 'Date', 'Type', 'Status', 'Inmate No', 'Inmate Name', 'Officer'],
-      keys: ['session_id', 'session_date', 'session_type', 'status', 'inmate_number', 'inmate_name', 'officer_name'],
-      rows,
-      summary: { total: rows.length, completed: rows.filter(r => r.status === 'COMPLETED').length, scheduled: rows.filter(r => r.status === 'SCHEDULED').length }
+      title: 'Counselling Summary Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
-  async BEHAVIOURAL_ASSESSMENTS({ prisonId, startDate, endDate }) {
-    const start = startDate || '2026-01-01';
-    const end = endDate || new Date().toISOString().split('T')[0];
-    const [rows] = await pool.query(
-      `SELECT ba.assessment_id, ba.assessment_date, ba.assessment_type, ba.risk_level, ba.status,
-              i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS assessor_name
-       FROM rehab_behavioural_assessment ba
-       JOIN inmate i ON ba.inmate_id = i.inmate_id
-       JOIN staff s ON ba.assessed_by = s.staff_id
-       WHERE ba.prison_id = ? AND ba.assessment_date BETWEEN ? AND ?
-       ORDER BY ba.assessment_date DESC`, [prisonId, start, end]
-    );
+  async BEHAVIOURAL_ASSESSMENTS() {
     return {
-      title: 'Behavioural Assessments Report',
-      columns: ['ID', 'Date', 'Type', 'Risk Level', 'Status', 'Inmate No', 'Inmate Name', 'Assessor'],
-      keys: ['assessment_id', 'assessment_date', 'assessment_type', 'risk_level', 'status', 'inmate_number', 'inmate_name', 'assessor_name'],
-      rows,
-      summary: { total: rows.length, highRisk: rows.filter(r => r.risk_level === 'HIGH' || r.risk_level === 'CRITICAL').length }
+      title: 'Behavioural Assessments Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
-  async ATTENDANCE_REPORT({ prisonId, startDate, endDate }) {
-    const start = startDate || new Date().toISOString().split('T')[0];
-    const end = endDate || start;
-    const [rows] = await pool.query(
-      `SELECT rpa.attendance_id, rpa.session_date, rpa.attendance_status,
-              rp.program_name, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-       FROM rehab_programme_attendance rpa
-       JOIN programenrollment pe ON rpa.enrollment_id = pe.enrollment_id
-       JOIN rehabilitationprogram rp ON pe.program_id = rp.program_id
-       JOIN inmate i ON pe.inmate_id = i.inmate_id
-       WHERE rpa.prison_id = ? AND rpa.session_date BETWEEN ? AND ?
-       ORDER BY rpa.session_date DESC`, [prisonId, start, end]
-    );
+  async ATTENDANCE_REPORT() {
     return {
-      title: 'Attendance Report',
-      columns: ['ID', 'Date', 'Programme', 'Inmate No', 'Inmate Name', 'Status'],
-      keys: ['attendance_id', 'session_date', 'program_name', 'inmate_number', 'inmate_name', 'attendance_status'],
-      rows,
-      summary: { total: rows.length, present: rows.filter(r => r.attendance_status === 'PRESENT').length, absent: rows.filter(r => r.attendance_status === 'ABSENT').length }
+      title: 'Attendance Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   },
 
-  async REINTEGRATION_PLANS({ prisonId, startDate, endDate }) {
-    const where = ['rp.prison_id = ?'];
-    const params = [prisonId];
-    if (startDate) { where.push('rp.plan_date >= ?'); params.push(startDate); }
-    if (endDate) { where.push('rp.plan_date <= ?'); params.push(endDate); }
-    const [rows] = await pool.query(
-      `SELECT rp.plan_id, rp.plan_date, rp.status, rp.plan_type,
-              i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS officer_name
-       FROM rehab_reintegration_plan rp
-       JOIN inmate i ON rp.inmate_id = i.inmate_id
-       JOIN staff s ON rp.assigned_officer_id = s.staff_id
-       WHERE ${where.join(' AND ')}
-       ORDER BY rp.plan_date DESC`, params
-    );
+  async REINTEGRATION_PLANS() {
     return {
-      title: 'Reintegration Plans Report',
-      columns: ['Plan ID', 'Date', 'Type', 'Status', 'Inmate No', 'Inmate Name', 'Officer'],
-      keys: ['plan_id', 'plan_date', 'plan_type', 'status', 'inmate_number', 'inmate_name', 'officer_name'],
-      rows,
-      summary: { total: rows.length, active: rows.filter(r => r.status === 'ACTIVE').length }
+      title: 'Reintegration Plans Report (Deprecated)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'Entity has been removed from the system.' }
     };
   }
 };
@@ -820,11 +677,12 @@ async function generateReport({ reportType, dateFrom, dateTo, fileType = 'PDF', 
     }
   }
 
-  // Insert initial metadata record
+  // Generate unique report code and insert initial metadata record
+  const reportCode = await generateNextCode('REPORT');
   const [insertResult] = await pool.execute(
-    `INSERT INTO reports (report_type, report_title, date_from, date_to, file_type, status, staff_id, prison_id, user_account_id, generated_by_role)
-     VALUES (?, ?, ?, ?, ?, 'GENERATING', ?, ?, ?, ?)`,
-    [reportType, typeEntry.label, dateFrom || null, dateTo || null, fileType, authUser.staffId || null, prisonId, authUser.userId, role]
+    `INSERT INTO reports (report_code, report_type, report_title, date_from, date_to, file_type, status, staff_id, prison_id, user_account_id, generated_by_role)
+     VALUES (?, ?, ?, ?, ?, ?, 'GENERATING', ?, ?, ?, ?)`,
+    [reportCode, reportType, typeEntry.label, dateFrom || null, dateTo || null, fileType, authUser.staffId || null, prisonId, authUser.userId, role]
   );
   const reportId = insertResult.insertId;
 
@@ -893,6 +751,7 @@ async function generateReport({ reportType, dateFrom, dateTo, fileType = 'PDF', 
 
     return {
       reportId,
+      reportCode,
       reportType,
       title: reportData.title,
       status: 'COMPLETED',
@@ -943,7 +802,7 @@ async function listReports({ role, prisonId, userId, page = 1, limit = 15, repor
 
   const offset = (Number(page) - 1) * Number(limit);
   const [rows] = await pool.query(
-    `SELECT r.report_id, r.report_type, r.report_title, r.generated_date,
+    `SELECT r.report_id, r.report_code, r.report_type, r.report_title, r.generated_date,
             r.date_from, r.date_to, r.file_type, r.status, r.description,
             r.generated_by_role, r.file_name,
             u.username AS generated_by, s.full_name AS generator_name

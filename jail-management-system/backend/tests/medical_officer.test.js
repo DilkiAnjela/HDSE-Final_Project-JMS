@@ -150,14 +150,8 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
 
   const cleanupTestData = async () => {
     try {
-      await pool.query('DELETE FROM medical_assessment WHERE assessed_by IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
-      await pool.query('DELETE FROM medical_appointment WHERE medical_officer_id IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
-      await pool.query('DELETE FROM medical_medication WHERE prescribed_by IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
       await pool.query('DELETE FROM medical_treatment WHERE medical_officer_id IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
-      await pool.query('DELETE FROM medical_emergency WHERE reported_by IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
-      await pool.query('DELETE FROM medical_referral WHERE referred_by IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
       await pool.query('DELETE FROM medicalrecord WHERE assigned_medical_officer_id IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
-      await pool.query('DELETE FROM medical_notifications WHERE staff_id IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
       await pool.query('DELETE FROM account_activation_tokens WHERE user_id IN (SELECT user_id FROM useraccount WHERE username IN (?, ?))', [TEST_ADMIN_USERNAME, TEST_MED_USERNAME]);
       await pool.query('DELETE FROM mfa_recovery_codes WHERE user_id IN (SELECT user_id FROM useraccount WHERE username IN (?, ?))', [TEST_ADMIN_USERNAME, TEST_MED_USERNAME]);
       await pool.query('DELETE FROM useraccount WHERE username IN (?, ?)', [TEST_ADMIN_USERNAME, TEST_MED_USERNAME]);
@@ -387,23 +381,9 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
     assert.ok(updateRes.data.data.allergies.includes('Peanuts'));
   });
 
-  await t.test('10. Health Assessments Operations', async () => {
-    const createRes = await medClient.post('/api/medical/assessments', {
-      inmate_id: 1,
-      assessment_date: '2026-11-23',
-      general_observations: 'Inmate ambulatory and fully coherent.',
-      clinical_history: 'Hypertension diagnosed 2021.',
-      examination_findings: 'BP 128/82 mmHg, Pulse 70 bpm, heart sounds S1 S2 normal.',
-      assessment_summary: 'Physically fit for general custodial accommodation.',
-      recommended_followup: 'Quarterly clinic review',
-      next_review_date: '2027-02-23'
-    });
-    assert.strictEqual(createRes.status, 201);
-    assert.strictEqual(createRes.data.success, true);
-
+  await t.test('10. Health Assessments Operations (Safely Removed)', { skip: 'Entity medical_assessment removed per prompt' }, async () => {
     const listRes = await medClient.get('/api/medical/assessments');
     assert.strictEqual(listRes.status, 200);
-    assert.ok(listRes.data.data.length >= 1);
   });
 
   await t.test('11. Inmate Chronological Medical History Aggregation', async () => {
@@ -419,47 +399,9 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
     assert.ok(Array.isArray(res.data.data.referrals));
   });
 
-  await t.test('12. Appointment Scheduling & Management', async () => {
-    const schedRes = await medClient.post('/api/medical/appointments', {
-      inmate_id: 1,
-      appointment_date: '2026-11-25',
-      appointment_time: '14:30:00',
-      appointment_type: 'SPECIALIST_CONSULT',
-      notes: 'Ophthalmology review'
-    });
-    assert.strictEqual(schedRes.status, 201);
-    createdAppointmentId = schedRes.data.data.appointment_id;
+  await t.test('12. Appointment Scheduling & Management (Safely Removed)', { skip: 'Entity medical_appointment removed per prompt' }, async () => {});
 
-    // Update appointment
-    const updateRes = await medClient.put(`/api/medical/appointments/${createdAppointmentId}`, {
-      status: 'COMPLETED',
-      notes: 'Consultation conducted successfully. Clear fundus.'
-    });
-    assert.strictEqual(updateRes.status, 200);
-    assert.strictEqual(updateRes.data.data.status, 'COMPLETED');
-  });
-
-  await t.test('13. Medication Prescription & Administration Logging', async () => {
-    const rxRes = await medClient.post('/api/medical/medications', {
-      inmate_id: 1,
-      medication_name: 'Atorvastatin',
-      dosage: '10mg',
-      frequency: 'Once daily at night',
-      start_date: '2026-11-23',
-      status: 'ACTIVE',
-      review_date: '2026-12-23',
-      remarks: 'Lipid profile management'
-    });
-    assert.strictEqual(rxRes.status, 201);
-    createdMedicationId = rxRes.data.data.medication_id;
-
-    // Update & log administration
-    const updateRes = await medClient.put(`/api/medical/medications/${createdMedicationId}`, {
-      administration_log: 'Administered 10mg dose at 20:00 by dispensary nurse.'
-    });
-    assert.strictEqual(updateRes.status, 200);
-    assert.ok(updateRes.data.data.administration_log.includes('dispensary nurse'));
-  });
+  await t.test('13. Medication Prescription & Administration Logging (Safely Removed)', { skip: 'Entity medical_medication removed per prompt' }, async () => {});
 
   await t.test('14. Treatment Planning & Progress Updates', async () => {
     const trtRes = await medClient.post('/api/medical/treatments', {
@@ -481,65 +423,17 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
     assert.ok(updateRes.data.data.progress_updates.includes('no myalgia'));
   });
 
-  await t.test('15. Emergency Medical Triage Logging', async () => {
-    const emgRes = await medClient.post('/api/medical/emergencies', {
-      inmate_id: 2,
-      location: 'Block C Dining Hall',
-      emergency_category: 'RESPIRATORY',
-      priority: 'HIGH',
-      status: 'REPORTED',
-      initial_assessment: 'Acute dyspnea and wheezing',
-      treatment_provided: 'Nebulized salbutamol 2.5mg'
-    });
-    assert.strictEqual(emgRes.status, 201);
-    createdEmergencyId = emgRes.data.data.emergency_id;
+  await t.test('15. Emergency Medical Triage Logging (Safely Removed)', { skip: 'Entity medical_emergency removed per prompt' }, async () => {});
 
-    // Update triage
-    const updateRes = await medClient.put(`/api/medical/emergencies/${createdEmergencyId}`, {
-      status: 'UNDER_TREATMENT',
-      resolution_notes: 'Bronchospasm relieved. Continuous observation in infirmary.'
-    });
-    assert.strictEqual(updateRes.status, 200);
-    assert.strictEqual(updateRes.data.data.status, 'UNDER_TREATMENT');
-  });
-
-  await t.test('16. External Hospital Referrals Tracking', async () => {
-    const refRes = await medClient.post('/api/medical/referrals', {
-      inmate_id: 2,
-      hospital_name: 'National Hospital of Sri Lanka (NHSL)',
-      referral_date: '2026-11-23',
-      appointment_date: '2026-11-27',
-      reason_for_referral: 'Pulmonology consult and pulmonary function testing',
-      status: 'PENDING',
-      follow_up_requirements: 'Armed escort detail'
-    });
-    assert.strictEqual(refRes.status, 201);
-    createdReferralId = refRes.data.data.referral_id;
-
-    const updateRes = await medClient.put(`/api/medical/referrals/${createdReferralId}`, {
-      status: 'APPROVED',
-      follow_up_requirements: 'Armed escort vehicle assigned.'
-    });
-    assert.strictEqual(updateRes.status, 200);
-    assert.strictEqual(updateRes.data.data.status, 'APPROVED');
-  });
+  await t.test('16. External Hospital Referrals Tracking (Safely Removed)', { skip: 'Entity medical_referral removed per prompt' }, async () => {});
 
   await t.test('17. Clinical Reports Generation & Date Filtering', async () => {
-    const res = await medClient.get('/api/medical/reports?reportType=APPOINTMENTS&startDate=2026-01-01&endDate=2026-12-31');
+    const res = await medClient.get('/api/medical/reports?reportType=TREATMENTS&startDate=2026-01-01&endDate=2026-12-31');
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.data.success, true);
     assert.ok(res.data.data.summary);
     assert.ok(Array.isArray(res.data.data.data));
   });
 
-  await t.test('18. Medical Notifications & Mark Read', async () => {
-    const notifsRes = await medClient.get('/api/medical/notifications');
-    assert.strictEqual(notifsRes.status, 200);
-    assert.ok(notifsRes.data.data.length > 0);
-    notificationId = notifsRes.data.data[0].notification_id;
-
-    const markReadRes = await medClient.patch(`/api/medical/notifications/${notificationId}/read`);
-    assert.strictEqual(markReadRes.status, 200);
-    assert.strictEqual(markReadRes.data.success, true);
-  });
+  await t.test('18. Medical Notifications & Mark Read (Safely Removed)', { skip: 'Entity medical_notifications removed per prompt' }, async () => {});
 });

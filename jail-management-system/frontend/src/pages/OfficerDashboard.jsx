@@ -79,12 +79,6 @@ export default function OfficerDashboard() {
   // Cells State
   const [cells, setCells] = useState([]);
 
-  // Roll Call State
-  const [rollCallRecords, setRollCallRecords] = useState([]);
-  const [rollCallDate, setRollCallDate] = useState(new Date().toISOString().split('T')[0]);
-  const [rollCallShift, setRollCallShift] = useState('MORNING');
-  const [savingRollCall, setSavingRollCall] = useState(false);
-
   // Incidents State
   const [incidents, setIncidents] = useState([]);
 
@@ -94,15 +88,11 @@ export default function OfficerDashboard() {
   // Visitors State
   const [visitors, setVisitors] = useState([]);
 
-  // Tasks & Notifications State
-  const [tasks, setTasks] = useState([]);
-  const [notifications, setNotifications] = useState([]);
-
   // Rehabilitation State
   const [rehabData, setRehabData] = useState({ programs: [], enrollments: [] });
 
   // Operational Reports State
-  const [reportType, setReportType] = useState('ROLL_CALL_SUMMARY');
+  const [reportType, setReportType] = useState('CELL_CAPACITY');
   const [reportData, setReportData] = useState(null);
   const [generatingReport, setGeneratingReport] = useState(false);
 
@@ -203,11 +193,7 @@ export default function OfficerDashboard() {
       } else if (tab === 'cells') {
         const res = await officerApi.getCells();
         if (res.data?.success) setCells(res.data.data || []);
-      } else if (tab === 'rollcall') {
-        const res = await officerApi.getRollCall({ date: rollCallDate, shift: rollCallShift });
-        if (res.data?.success) {
-          setRollCallRecords(res.data.data?.records || []);
-        }
+
       } else if (tab === 'incidents') {
         const res = await officerApi.getIncidents();
         if (res.data?.success) setIncidents(res.data.data || []);
@@ -233,7 +219,7 @@ export default function OfficerDashboard() {
     } catch (err) {
       setError(err.message || `Failed to fetch data for ${tab}`);
     }
-  }, [prisonerSearch, prisonerStatus, prisonerCategory, prisonerBlock, prisonerPagination.page, prisonerPagination.limit, rollCallDate, rollCallShift, reportType]);
+  }, [prisonerSearch, prisonerStatus, prisonerCategory, prisonerBlock, prisonerPagination.page, prisonerPagination.limit, reportType]);
 
   useEffect(() => {
     let mounted = true;
@@ -270,73 +256,6 @@ export default function OfficerDashboard() {
       setError('Failed to retrieve prisoner dossier: ' + err.message);
     } finally {
       setLoadingDossier(false);
-    }
-  };
-
-  // Roll Call Attendance Status Toggle
-  const handleRollCallStatusChange = (index, status) => {
-    setRollCallRecords(prev => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], attendance_status: status };
-      return updated;
-    });
-  };
-
-  const handleRollCallRemarksChange = (index, remarks) => {
-    setRollCallRecords(prev => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], remarks };
-      return updated;
-    });
-  };
-
-  const handleSaveRollCall = async () => {
-    setSavingRollCall(true);
-    setError('');
-    setSuccess('');
-    try {
-      const payload = {
-        roll_call_date: rollCallDate,
-        shift: rollCallShift,
-        records: rollCallRecords.map(r => ({
-          inmate_id: r.inmate_id,
-          cell_id: r.cell_id,
-          attendance_status: r.attendance_status || 'PRESENT',
-          remarks: r.remarks || ''
-        }))
-      };
-      const res = await officerApi.saveRollCall(payload);
-      if (res.data?.success) {
-        setSuccess('Daily roll call muster verified and saved successfully.');
-        fetchDashboardData();
-      }
-    } catch (err) {
-      setError(err.message || 'Failed to save roll call record.');
-    } finally {
-      setSavingRollCall(false);
-    }
-  };
-
-  // Task Status Toggle
-  const handleToggleTask = async (taskId, currentStatus) => {
-    const nextStatus = currentStatus === 'COMPLETED' ? 'PENDING' : currentStatus === 'PENDING' ? 'IN_PROGRESS' : 'COMPLETED';
-    try {
-      await officerApi.updateTaskStatus(taskId, nextStatus);
-      setTasks(prev => prev.map(t => t.task_id === taskId ? { ...t, status: nextStatus } : t));
-      setSuccess('Task status updated.');
-      fetchDashboardData();
-    } catch (err) {
-      setError('Failed to update task: ' + err.message);
-    }
-  };
-
-  // Notification Mark Read
-  const handleMarkNotificationRead = async (notifId) => {
-    try {
-      await officerApi.markNotificationRead(notifId);
-      setNotifications(prev => prev.map(n => n.notification_id === notifId ? { ...n, is_read: 1 } : n));
-    } catch (err) {
-      console.warn('Notification mark read failed:', err.message);
     }
   };
 
@@ -661,22 +580,22 @@ export default function OfficerDashboard() {
           </div>
         </div>
 
-        {/* Card 8: Pending Duty Tasks */}
+        {/* Card 8: Total Capacity */}
         <div 
-          onClick={() => switchTab('tasks')}
+          onClick={() => switchTab('cells')}
           className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] cursor-pointer transition-all hover:shadow"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-[#667085] uppercase tracking-wider">8. Pending Tasks</span>
-            <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
-              <ClipboardCheck size={16} />
+            <span className="text-[11px] font-bold text-[#667085] uppercase tracking-wider">8. Total Cells</span>
+            <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center">
+              <Building2 size={16} />
             </div>
           </div>
           <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.pendingTasks ?? 0}
+            {stats.totalCells ?? 0}
           </div>
           <div className="text-[11px] text-[#667085] mt-1">
-            Assigned officer duty checklist
+            Institutional capacity units
           </div>
         </div>
       </div>
@@ -705,16 +624,6 @@ export default function OfficerDashboard() {
               <Users size={18} />
             </div>
             <span className="text-xs font-semibold leading-tight">Prisoner Records</span>
-          </button>
-
-          <button
-            onClick={() => switchTab('rollcall')}
-            className="flex flex-col items-center justify-center p-3 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:bg-[#F4F7F9] hover:border-[#6FB8C8] text-[#12304A] transition-all text-center group"
-          >
-            <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center mb-1.5 transition-colors">
-              <CheckSquare size={18} />
-            </div>
-            <span className="text-xs font-semibold leading-tight">Daily Roll Call</span>
           </button>
 
           <button
@@ -748,16 +657,6 @@ export default function OfficerDashboard() {
           </button>
 
           <button
-            onClick={() => switchTab('tasks')}
-            className="flex flex-col items-center justify-center p-3 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:bg-[#F4F7F9] hover:border-[#6FB8C8] text-[#12304A] transition-all text-center group"
-          >
-            <div className="w-9 h-9 rounded-lg bg-amber-50 text-amber-700 group-hover:bg-amber-600 group-hover:text-white flex items-center justify-center mb-1.5 transition-colors">
-              <ClipboardCheck size={18} />
-            </div>
-            <span className="text-xs font-semibold leading-tight">Pending Tasks</span>
-          </button>
-
-          <button
             onClick={() => switchTab('reports')}
             className="flex flex-col items-center justify-center p-3 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:bg-[#F4F7F9] hover:border-[#6FB8C8] text-[#12304A] transition-all text-center group"
           >
@@ -774,15 +673,12 @@ export default function OfficerDashboard() {
         {[
           { key: 'overview', label: 'Operations Overview', icon: FileText },
           { key: 'prisoners', label: 'Prisoners Management', icon: Users },
-          { key: 'rollcall', label: 'Daily Roll Call', icon: CheckSquare },
           { key: 'cells', label: 'Cell & Accommodation', icon: Building2 },
           { key: 'incidents', label: 'Incidents & Discipline', icon: AlertTriangle },
           { key: 'transfers', label: 'Transfers Management', icon: ArrowRightLeft },
           { key: 'visitors', label: 'Visitor Management', icon: UserCheck },
           { key: 'rehabilitation', label: 'Rehabilitation Overview', icon: Award },
           { key: 'reports', label: 'Operational Reports', icon: BarChart3 },
-          { key: 'tasks', label: 'My Duty Tasks', icon: ClipboardCheck },
-          { key: 'notifications', label: 'Notifications', icon: Bell }
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.key;
@@ -1159,120 +1055,6 @@ export default function OfficerDashboard() {
             </div>
           )}
 
-          {/* TAB: DAILY ROLL CALL / HEADCOUNT (Section 10) */}
-          {activeTab === 'rollcall' && (
-            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
-                <div>
-                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
-                    <CheckSquare size={20} className="text-emerald-600" /> Daily Muster Roll Call & Headcount
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Verify physical inmate presence per shift. Prevents duplicate roll-call records for the same session.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <input
-                    type="date"
-                    value={rollCallDate}
-                    onChange={(e) => setRollCallDate(e.target.value)}
-                    className="px-3 py-1.5 border border-[#D9E2E8] rounded-lg text-xs bg-[#FAFCFD] font-mono text-[#12304A]"
-                  />
-
-                  <select
-                    value={rollCallShift}
-                    onChange={(e) => setRollCallShift(e.target.value)}
-                    className="px-3 py-1.5 border border-[#D9E2E8] rounded-lg text-xs bg-[#FAFCFD] font-semibold text-[#12304A]"
-                  >
-                    <option value="MORNING">MORNING Shift</option>
-                    <option value="AFTERNOON">AFTERNOON Shift</option>
-                    <option value="NIGHT">NIGHT Muster</option>
-                  </select>
-
-                  <button
-                    onClick={handleSaveRollCall}
-                    disabled={savingRollCall}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-sm disabled:opacity-50"
-                  >
-                    <Check size={16} /> {savingRollCall ? 'Verifying...' : 'Save Roll Call'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Inmates Muster Table */}
-              <div className="overflow-x-auto border border-[#E2E8F0] rounded-xl">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#667085] uppercase tracking-wider font-semibold">
-                    <tr>
-                      <th className="py-3 px-4">Inmate ID</th>
-                      <th className="py-3 px-4">Prisoner Name</th>
-                      <th className="py-3 px-4">Cell Location</th>
-                      <th className="py-3 px-4">Muster Status</th>
-                      <th className="py-3 px-4">Officer Remarks / Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F1F5F9]">
-                    {rollCallRecords.length === 0 ? (
-                      <tr>
-                        <td colSpan="5" className="py-8 text-center text-[#667085]">
-                          No active inmates assigned to this facility.
-                        </td>
-                      </tr>
-                    ) : (
-                      rollCallRecords.map((r, idx) => (
-                        <tr key={r.inmate_id} className="hover:bg-[#FAFCFD]">
-                          <td className="py-2.5 px-4 font-mono font-bold text-[#12304A]">
-                            {r.inmate_number}
-                          </td>
-                          <td className="py-2.5 px-4 font-medium text-[#12304A]">
-                            {r.inmate_name}
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <span className="px-2 py-0.5 rounded bg-slate-100 font-mono text-[11px]">
-                              {r.cell_number ? `${r.block || ''}-${r.cell_number}` : 'Unallocated'}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <div className="inline-flex rounded-lg border border-[#D9E2E8] p-0.5 bg-[#F4F7F9]">
-                              {['PRESENT', 'ABSENT', 'HOSPITAL', 'COURT', 'APPROVED_MOVEMENT'].map((st) => (
-                                <button
-                                  key={st}
-                                  type="button"
-                                  onClick={() => handleRollCallStatusChange(idx, st)}
-                                  className={`px-2 py-1 rounded text-[10px] font-bold transition-colors ${
-                                    r.attendance_status === st
-                                      ? st === 'PRESENT' ? 'bg-emerald-600 text-white'
-                                      : st === 'ABSENT' ? 'bg-red-600 text-white'
-                                      : st === 'HOSPITAL' ? 'bg-rose-600 text-white'
-                                      : st === 'COURT' ? 'bg-blue-600 text-white'
-                                      : 'bg-purple-600 text-white'
-                                      : 'text-[#667085] hover:text-[#12304A]'
-                                  }`}
-                                >
-                                  {st.replace('_', ' ')}
-                                </button>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <input
-                              type="text"
-                              value={r.remarks || ''}
-                              onChange={(e) => handleRollCallRemarksChange(idx, e.target.value)}
-                              placeholder="Optional remarks..."
-                              className="w-full px-2 py-1 border border-[#D9E2E8] rounded text-xs bg-white"
-                            />
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
           {/* TAB: CELL & ACCOMMODATION (Section 4 A) */}
           {activeTab === 'cells' && (
             <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
@@ -1489,6 +1271,9 @@ export default function OfficerDashboard() {
                           }`}>
                             {inc.severity}
                           </span>
+                          <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-[#12304A]/10 text-[#12304A] font-bold">
+                            {inc.incident_code || `IC${String(inc.incident_id).padStart(3, '0')}`}
+                          </span>
                           <span className="font-bold text-sm text-[#12304A]">{inc.incident_type}</span>
                           <span className="text-xs text-[#667085] font-mono">({inc.location})</span>
                         </div>
@@ -1599,7 +1384,7 @@ export default function OfficerDashboard() {
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  {['ROLL_CALL_SUMMARY', 'CELL_CAPACITY', 'INCIDENTS_LOG', 'VISITORS_LOG'].map((t) => (
+                  {['CELL_CAPACITY', 'INCIDENTS_LOG', 'VISITORS_LOG'].map((t) => (
                     <button
                       key={t}
                       onClick={() => handleGenerateReport(t)}
@@ -1632,41 +1417,6 @@ export default function OfficerDashboard() {
                   </div>
 
                   {/* Dynamic report body */}
-                  {reportType === 'ROLL_CALL_SUMMARY' && (
-                    <div>
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
-                        {reportData.summary?.map((s, idx) => (
-                          <div key={idx} className="p-3 rounded-lg bg-white border border-[#E2E8F0] text-center">
-                            <div className="text-[11px] font-bold text-[#667085]">{s.attendance_status}</div>
-                            <div className="text-xl font-bold text-[#12304A] mt-1">{s.count}</div>
-                          </div>
-                        ))}
-                      </div>
-                      <table className="w-full text-left text-xs bg-white rounded-lg border border-[#E2E8F0]">
-                        <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#667085]">
-                          <tr>
-                            <th className="py-2 px-3">Inmate</th>
-                            <th className="py-2 px-3">Cell</th>
-                            <th className="py-2 px-3">Shift</th>
-                            <th className="py-2 px-3">Status</th>
-                            <th className="py-2 px-3">Remarks</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#F1F5F9]">
-                          {reportData.records?.map((r, i) => (
-                            <tr key={i}>
-                              <td className="py-2 px-3 font-semibold text-[#12304A]">{r.inmate_name} ({r.inmate_number})</td>
-                              <td className="py-2 px-3 font-mono">{r.block}-{r.cell_number}</td>
-                              <td className="py-2 px-3">{r.shift}</td>
-                              <td className="py-2 px-3 font-bold text-emerald-700">{r.attendance_status}</td>
-                              <td className="py-2 px-3 text-[#667085]">{r.remarks || '—'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
                   {reportType === 'CELL_CAPACITY' && (
                     <table className="w-full text-left text-xs bg-white rounded-lg border border-[#E2E8F0]">
                       <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#667085]">

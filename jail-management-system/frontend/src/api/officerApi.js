@@ -11,30 +11,20 @@ export const officerApi = {
   getPrisonerById: (id) => axiosClient.get(`/officer/prisoners/${id}`),
   registerPrisoner: (data) => axiosClient.post('/officer/prisoners', data),
 
-  // Cell & Capacity
+  // Cell & Capacity (retained cell_assignment)
   getCells: () => axiosClient.get('/officer/cells'),
 
-  // Daily Roll Call & Headcount
-  getRollCall: (params) => axiosClient.get('/officer/roll-call', { params }),
-  saveRollCall: (data) => axiosClient.post('/officer/roll-call', data),
-
-  // Visitor Management
+  // Visitor Management (retained visit)
   getVisitors: (params) => axiosClient.get('/officer/visitors', { params }),
   registerVisitor: (data) => axiosClient.post('/officer/visitors', data),
 
-  // Incident & Discipline
+  // Incident & Discipline (retained incident)
   getIncidents: (params) => axiosClient.get('/officer/incidents', { params }),
   createIncident: (data) => axiosClient.post('/officer/incidents', data),
 
-  // Transfers
+  // Transfers (retained prison_transfer)
   getTransfers: (params) => axiosClient.get('/officer/transfers', { params }),
   requestTransfer: (data) => axiosClient.post('/officer/transfers', data),
-
-  // Tasks & Notifications
-  getTasks: () => axiosClient.get('/officer/tasks'),
-  updateTaskStatus: (id, status) => axiosClient.patch(`/officer/tasks/${id}`, { status }),
-  getNotifications: () => axiosClient.get('/officer/notifications'),
-  markNotificationRead: (id) => axiosClient.patch(`/officer/notifications/${id}/read`),
 
   // Rehabilitation & Reports
   getRehabilitation: () => axiosClient.get('/officer/rehabilitation'),

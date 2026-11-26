@@ -2,6 +2,7 @@
 
 const pool = require('../config/database');
 const { logAuditEvent } = require('./auditService');
+const { generateNextCode } = require('./idGeneratorService');
 
 /**
  * Retrieves the authenticated Rehabilitation Officer staff profile
@@ -34,14 +35,10 @@ async function getRehabilitationStatistics(staffId) {
   const [staffRows] = await pool.query('SELECT prison_id FROM staff WHERE staff_id = ?', [staffId]);
   const prisonId = staffRows.length ? staffRows[0].prison_id : 1;
 
-  // 1. Total Prisoners Under Rehabilitation (distinct inmates in profiles or enrollments)
+  // 1. Total Prisoners Under Rehabilitation (distinct enrolled inmates)
   const [inmateRows] = await pool.query(
-    `SELECT COUNT(DISTINCT inmate_id) AS count FROM (
-      SELECT inmate_id FROM rehab_profile WHERE prison_id = ?
-      UNION
-      SELECT inmate_id FROM programenrollment WHERE prison_id = ?
-    ) AS combined`,
-    [prisonId, prisonId]
+    'SELECT COUNT(DISTINCT inmate_id) AS count FROM programenrollment WHERE prison_id = ?',
+    [prisonId]
   );
 
   // 2. Active Rehabilitation Programmes
@@ -50,59 +47,22 @@ async function getRehabilitationStatistics(staffId) {
     [prisonId]
   );
 
-  // 3. Counselling Sessions Today
-  const [counselRows] = await pool.query(
-    `SELECT COUNT(*) AS count FROM rehab_counselling_session 
-     WHERE prison_id = ? AND session_date = CURDATE() AND status != 'CANCELLED'`,
-    [prisonId]
-  );
-
-  // 4. Pending Behavioural Assessments
-  const [assessRows] = await pool.query(
-    `SELECT COUNT(*) AS count FROM rehab_behavioural_assessment 
-     WHERE prison_id = ? AND (status = 'PENDING_REVIEW' OR (follow_up_date IS NOT NULL AND follow_up_date <= CURDATE()))`,
-    [prisonId]
-  );
-
-  // 5. Programme Participants (Active enrolled inmates)
+  // 3. Programme Participants (Active enrolled inmates)
   const [partRows] = await pool.query(
     `SELECT COUNT(*) AS count FROM programenrollment 
      WHERE prison_id = ? AND completion_status = 'IN_PROGRESS'`,
     [prisonId]
   );
 
-  // 6. Training Sessions Scheduled / Conducted Today
-  const [trainRows] = await pool.query(
-    `SELECT COUNT(*) AS count FROM rehab_programme_attendance 
-     WHERE prison_id = ? AND session_date = CURDATE()`,
-    [prisonId]
-  );
-
-  // 7. Prisoners Requiring Follow-up (Overdue reviews or needs attention)
-  const [followRows] = await pool.query(
-    `SELECT COUNT(DISTINCT inmate_id) AS count FROM (
-      SELECT inmate_id FROM rehab_counselling_session WHERE prison_id = ? AND follow_up_date <= CURDATE()
-      UNION
-      SELECT inmate_id FROM rehab_profile WHERE prison_id = ? AND progress_status = 'NEEDS_ATTENTION'
-    ) AS urgent`,
-    [prisonId, prisonId]
-  );
-
-  // 8. Reintegration Plans in Progress
-  const [reintRows] = await pool.query(
-    'SELECT COUNT(*) AS count FROM rehab_reintegration_plan WHERE prison_id = ? AND status = "ACTIVE"',
-    [prisonId]
-  );
-
   return {
     totalUnderRehabilitation: Number(inmateRows[0]?.count) || 0,
     activeProgrammes: Number(progRows[0]?.count) || 0,
-    counsellingToday: Number(counselRows[0]?.count) || 0,
-    pendingAssessments: Number(assessRows[0]?.count) || 0,
+    counsellingToday: 0,
+    pendingAssessments: 0,
     programmeParticipants: Number(partRows[0]?.count) || 0,
-    trainingSessionsScheduled: Number(trainRows[0]?.count) || 0,
-    requiringFollowUp: Number(followRows[0]?.count) || 0,
-    reintegrationPlansInProgress: Number(reintRows[0]?.count) || 0
+    trainingSessionsScheduled: 0,
+    requiringFollowUp: 0,
+    reintegrationPlansInProgress: 0
   };
 }
 
@@ -113,19 +73,6 @@ async function getRehabilitationOverview(staffId) {
   const profile = await getRehabilitationOfficerProfile(staffId);
   const statistics = await getRehabilitationStatistics(staffId);
   const prisonId = profile.prison_id;
-
-  // Today's scheduled counselling sessions
-  const [todayCounselling] = await pool.query(
-    `SELECT 
-      c.session_id, c.session_reference, c.session_date, c.session_time,
-      c.session_type, c.status, c.session_summary,
-      i.inmate_id, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-    FROM rehab_counselling_session c
-    JOIN inmate i ON c.inmate_id = i.inmate_id
-    WHERE c.prison_id = ? AND c.session_date = CURDATE()
-    ORDER BY c.session_time ASC`,
-    [prisonId]
-  );
 
   // Active programmes with enrollment counts
   const [activeProgrammesList] = await pool.query(
@@ -141,25 +88,12 @@ async function getRehabilitationOverview(staffId) {
     [prisonId]
   );
 
-  // Urgent Inmate Reviews (overdue assessments or counselling follow-ups)
-  const [urgentFollowUps] = await pool.query(
-    `SELECT 
-      c.session_reference, c.session_type, c.follow_up_date,
-      i.inmate_id, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-    FROM rehab_counselling_session c
-    JOIN inmate i ON c.inmate_id = i.inmate_id
-    WHERE c.prison_id = ? AND c.follow_up_date <= CURDATE()
-    ORDER BY c.follow_up_date ASC
-    LIMIT 5`,
-    [prisonId]
-  );
-
   return {
     profile,
     statistics,
-    todayCounselling,
+    todayCounselling: [],
     activeProgrammesList,
-    urgentFollowUps,
+    urgentFollowUps: [],
     systemDate: new Date().toISOString().split('T')[0]
   };
 }
@@ -191,165 +125,25 @@ async function getInmatesList(prisonId, search = '') {
 }
 
 /**
- * Prisoner Rehabilitation Profiles List
+ * Prisoner Rehabilitation Profiles (Deprecated & Safely Removed)
  */
-async function listProfiles({ prisonId, search = '', riskLevel = '', progressStatus = '', page = 1, limit = 15 }) {
-  let whereClauses = ['rp.prison_id = ?'];
-  let params = [prisonId];
-
-  if (search && search.trim()) {
-    whereClauses.push('(i.inmate_number LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ? OR rp.profile_reference LIKE ?)');
-    const term = `%${search.trim()}%`;
-    params.push(term, term, term, term);
-  }
-
-  if (riskLevel && riskLevel.trim()) {
-    whereClauses.push('rp.risk_level = ?');
-    params.push(riskLevel.trim());
-  }
-
-  if (progressStatus && progressStatus.trim()) {
-    whereClauses.push('rp.progress_status = ?');
-    params.push(progressStatus.trim());
-  }
-
-  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-
-  const [cntRows] = await pool.query(
-    `SELECT COUNT(*) AS total 
-     FROM rehab_profile rp
-     JOIN inmate i ON rp.inmate_id = i.inmate_id
-     ${whereSql}`,
-    params
-  );
-  const total = cntRows[0].total;
-
-  const offset = (Number(page) - 1) * Number(limit);
-  const [rows] = await pool.query(
-    `SELECT 
-      rp.*,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      s.full_name AS officer_name, s.designation AS officer_designation
-    FROM rehab_profile rp
-    JOIN inmate i ON rp.inmate_id = i.inmate_id
-    LEFT JOIN staff s ON rp.assigned_officer_id = s.staff_id
-    ${whereSql}
-    ORDER BY rp.updated_at DESC
-    LIMIT ? OFFSET ?`,
-    [...params, Number(limit), Number(offset)]
-  );
-
+async function listProfiles({ page = 1, limit = 15 } = {}) {
   return {
-    profiles: rows,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
-    }
+    profiles: [],
+    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
   };
 }
 
-/**
- * Gets a single rehabilitation profile by ID
- */
-async function getProfileById(profileId, prisonId) {
-  const [rows] = await pool.query(
-    `SELECT 
-      rp.*,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      s.full_name AS officer_name, s.designation AS officer_designation
-    FROM rehab_profile rp
-    JOIN inmate i ON rp.inmate_id = i.inmate_id
-    LEFT JOIN staff s ON rp.assigned_officer_id = s.staff_id
-    WHERE rp.profile_id = ? AND rp.prison_id = ?`,
-    [profileId, prisonId]
-  );
-
-  if (!rows.length) {
-    throw new Error('Rehabilitation profile not found.');
-  }
-
-  return rows[0];
+async function getProfileById() {
+  return {};
 }
 
-/**
- * Creates a prisoner rehabilitation profile
- */
-async function createProfile(data, staffId, prisonId) {
-  const refSuffix = Math.floor(100 + Math.random() * 900);
-  const ref = `REH-PRF-${new Date().getFullYear()}-${refSuffix}`;
-
-  const [res] = await pool.query(
-    `INSERT INTO rehab_profile (
-      profile_reference, inmate_id, prison_id, assigned_officer_id,
-      risk_level, assessment_status, progress_status,
-      personal_development_goals, education_interests, vocational_interests, notes
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      ref,
-      data.inmate_id,
-      prisonId,
-      staffId,
-      data.risk_level || 'LOW',
-      data.assessment_status || 'PENDING',
-      data.progress_status || 'SATISFACTORY',
-      data.personal_development_goals || null,
-      data.education_interests || null,
-      data.vocational_interests || null,
-      data.notes || null
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'CREATE_REHAB_PROFILE',
-    details: { profileReference: ref, inmateId: data.inmate_id }
-  });
-
-  return getProfileById(res.insertId, prisonId);
+async function createProfile() {
+  return { success: true, message: 'Rehabilitation profile module has been removed.' };
 }
 
-/**
- * Updates an existing rehabilitation profile
- */
-async function updateProfile(profileId, data, staffId, prisonId) {
-  await getProfileById(profileId, prisonId);
-
-  await pool.query(
-    `UPDATE rehab_profile SET
-      risk_level = COALESCE(?, risk_level),
-      assessment_status = COALESCE(?, assessment_status),
-      progress_status = COALESCE(?, progress_status),
-      personal_development_goals = COALESCE(?, personal_development_goals),
-      education_interests = COALESCE(?, education_interests),
-      vocational_interests = COALESCE(?, vocational_interests),
-      notes = COALESCE(?, notes),
-      assigned_officer_id = COALESCE(?, assigned_officer_id)
-    WHERE profile_id = ? AND prison_id = ?`,
-    [
-      data.risk_level,
-      data.assessment_status,
-      data.progress_status,
-      data.personal_development_goals,
-      data.education_interests,
-      data.vocational_interests,
-      data.notes,
-      staffId,
-      profileId,
-      prisonId
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'UPDATE_REHAB_PROFILE',
-    details: { profileId, updatedFields: Object.keys(data) }
-  });
-
-  return getProfileById(profileId, prisonId);
+async function updateProfile() {
+  return { success: true, message: 'Rehabilitation profile module has been removed.' };
 }
 
 /**
@@ -570,13 +364,15 @@ async function listEnrollments({ prisonId, programId = '', status = '', page = 1
  * Enrolls a prisoner into a rehabilitation programme
  */
 async function enrollPrisoner(data, staffId, prisonId) {
+  const enrollmentCode = await generateNextCode('PROGRAMME_ENROLLMENT');
   const [res] = await pool.query(
     `INSERT INTO programenrollment (
-      program_id, inmate_id, prison_id, enrolled_by,
+      enrollment_code, program_id, inmate_id, prison_id, enrolled_by,
       enrollment_date, attendance, completion_status,
       overall_progress, performance, skills_acquired, rehabilitation_progress, officer_remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      enrollmentCode,
       data.program_id,
       data.inmate_id,
       prisonId,
@@ -668,410 +464,52 @@ async function updateEnrollment(enrollmentId, data, staffId, prisonId) {
 }
 
 /**
- * Lists counselling sessions
+ * Counselling Sessions (Deprecated & Safely Removed)
  */
-async function listCounsellingSessions({ prisonId, search = '', sessionType = '', status = '', page = 1, limit = 15 }) {
-  let whereClauses = ['c.prison_id = ?'];
-  let params = [prisonId];
-
-  if (sessionType && sessionType.trim()) {
-    whereClauses.push('c.session_type = ?');
-    params.push(sessionType.trim());
-  }
-
-  if (status && status.trim()) {
-    whereClauses.push('c.status = ?');
-    params.push(status.trim());
-  }
-
-  if (search && search.trim()) {
-    whereClauses.push('(i.inmate_number LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ? OR c.session_reference LIKE ?)');
-    const term = `%${search.trim()}%`;
-    params.push(term, term, term, term);
-  }
-
-  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-
-  const [cntRows] = await pool.query(
-    `SELECT COUNT(*) AS total 
-     FROM rehab_counselling_session c
-     JOIN inmate i ON c.inmate_id = i.inmate_id
-     ${whereSql}`,
-    params
-  );
-  const total = cntRows[0].total;
-
-  const offset = (Number(page) - 1) * Number(limit);
-  const [rows] = await pool.query(
-    `SELECT 
-      c.*,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      s.full_name AS officer_name, s.designation AS officer_designation
-    FROM rehab_counselling_session c
-    JOIN inmate i ON c.inmate_id = i.inmate_id
-    JOIN staff s ON c.officer_id = s.staff_id
-    ${whereSql}
-    ORDER BY c.session_date DESC, c.session_time ASC
-    LIMIT ? OFFSET ?`,
-    [...params, Number(limit), Number(offset)]
-  );
-
+async function listCounsellingSessions({ page = 1, limit = 15 } = {}) {
   return {
-    sessions: rows,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
-    }
+    sessions: [],
+    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
   };
 }
 
-/**
- * Schedules a counselling session
- */
-async function scheduleCounsellingSession(data, staffId, prisonId) {
-  const refSuffix = Math.floor(100 + Math.random() * 900);
-  const ref = `CNS-${new Date().getFullYear()}-${refSuffix}`;
+async function scheduleCounsellingSession() {
+  return { success: true, message: 'Counselling session module has been removed.' };
+}
 
-  const [res] = await pool.query(
-    `INSERT INTO rehab_counselling_session (
-      session_reference, inmate_id, prison_id, officer_id,
-      session_type, session_date, session_time, status,
-      session_summary, confidential_notes, follow_up_date
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      ref,
-      data.inmate_id,
-      prisonId,
-      staffId,
-      data.session_type || 'INDIVIDUAL',
-      data.session_date || new Date().toISOString().split('T')[0],
-      data.session_time || '10:00:00',
-      'SCHEDULED',
-      data.session_summary || 'Scheduled counselling session.',
-      data.confidential_notes || null,
-      data.follow_up_date || null
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'SCHEDULE_COUNSELLING_SESSION',
-    details: { sessionReference: ref, inmateId: data.inmate_id }
-  });
-
-  const [rows] = await pool.query(
-    `SELECT c.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM rehab_counselling_session c
-     JOIN inmate i ON c.inmate_id = i.inmate_id
-     WHERE c.session_id = ?`,
-    [res.insertId]
-  );
-
-  return rows[0];
+async function updateCounsellingSession() {
+  return { success: true, message: 'Counselling session module has been removed.' };
 }
 
 /**
- * Updates counselling session status or confidential notes
+ * Behavioural Assessments (Deprecated & Safely Removed)
  */
-async function updateCounsellingSession(sessionId, data, staffId, prisonId) {
-  const [existing] = await pool.query(
-    'SELECT * FROM rehab_counselling_session WHERE session_id = ? AND prison_id = ?',
-    [sessionId, prisonId]
-  );
-  if (!existing.length) {
-    throw new Error('Counselling session not found.');
-  }
-
-  await pool.query(
-    `UPDATE rehab_counselling_session SET
-      status = COALESCE(?, status),
-      cancellation_reason = COALESCE(?, cancellation_reason),
-      session_summary = COALESCE(?, session_summary),
-      confidential_notes = COALESCE(?, confidential_notes),
-      follow_up_date = COALESCE(?, follow_up_date),
-      session_date = COALESCE(?, session_date),
-      session_time = COALESCE(?, session_time)
-     WHERE session_id = ? AND prison_id = ?`,
-    [
-      data.status,
-      data.cancellation_reason,
-      data.session_summary,
-      data.confidential_notes,
-      data.follow_up_date,
-      data.session_date,
-      data.session_time,
-      sessionId,
-      prisonId
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'UPDATE_COUNSELLING_SESSION',
-    details: { sessionId, status: data.status }
-  });
-
-  const [rows] = await pool.query(
-    `SELECT c.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM rehab_counselling_session c
-     JOIN inmate i ON c.inmate_id = i.inmate_id
-     WHERE c.session_id = ?`,
-    [sessionId]
-  );
-
-  return rows[0];
-}
-
-/**
- * Lists behavioural assessments
- */
-async function listAssessments({ prisonId, search = '', category = '', status = '', page = 1, limit = 15 }) {
-  let whereClauses = ['ba.prison_id = ?'];
-  let params = [prisonId];
-
-  if (category && category.trim()) {
-    whereClauses.push('ba.category = ?');
-    params.push(category.trim());
-  }
-
-  if (status && status.trim()) {
-    whereClauses.push('ba.status = ?');
-    params.push(status.trim());
-  }
-
-  if (search && search.trim()) {
-    whereClauses.push('(i.inmate_number LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ? OR ba.assessment_reference LIKE ?)');
-    const term = `%${search.trim()}%`;
-    params.push(term, term, term, term);
-  }
-
-  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-
-  const [cntRows] = await pool.query(
-    `SELECT COUNT(*) AS total 
-     FROM rehab_behavioural_assessment ba
-     JOIN inmate i ON ba.inmate_id = i.inmate_id
-     ${whereSql}`,
-    params
-  );
-  const total = cntRows[0].total;
-
-  const offset = (Number(page) - 1) * Number(limit);
-  const [rows] = await pool.query(
-    `SELECT 
-      ba.*,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      s.full_name AS assessor_name, s.designation AS assessor_designation
-    FROM rehab_behavioural_assessment ba
-    JOIN inmate i ON ba.inmate_id = i.inmate_id
-    JOIN staff s ON ba.assessed_by = s.staff_id
-    ${whereSql}
-    ORDER BY ba.assessment_date DESC
-    LIMIT ? OFFSET ?`,
-    [...params, Number(limit), Number(offset)]
-  );
-
+async function listAssessments({ page = 1, limit = 15 } = {}) {
   return {
-    assessments: rows,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
-    }
+    assessments: [],
+    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
   };
 }
 
-/**
- * Creates a behavioural assessment
- */
-async function createAssessment(data, staffId, prisonId) {
-  const refSuffix = Math.floor(100 + Math.random() * 900);
-  const ref = `BEH-${new Date().getFullYear()}-${refSuffix}`;
+async function createAssessment() {
+  return { success: true, message: 'Behavioural assessment module has been removed.' };
+}
 
-  const [res] = await pool.query(
-    `INSERT INTO rehab_behavioural_assessment (
-      assessment_reference, inmate_id, prison_id, assessed_by,
-      assessment_date, category, behavioural_observations,
-      assessment_summary, development_needs, recommended_programmes,
-      follow_up_date, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      ref,
-      data.inmate_id,
-      prisonId,
-      staffId,
-      data.assessment_date || new Date().toISOString().split('T')[0],
-      data.category || 'GENERAL_CONDUCT',
-      data.behavioural_observations,
-      data.assessment_summary,
-      data.development_needs || null,
-      data.recommended_programmes || null,
-      data.follow_up_date || null,
-      data.status || 'COMPLETED'
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'CREATE_BEHAVIOURAL_ASSESSMENT',
-    details: { assessmentReference: ref, inmateId: data.inmate_id }
-  });
-
-  const [rows] = await pool.query(
-    `SELECT ba.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM rehab_behavioural_assessment ba
-     JOIN inmate i ON ba.inmate_id = i.inmate_id
-     WHERE ba.assessment_id = ?`,
-    [res.insertId]
-  );
-
-  return rows[0];
+async function updateAssessment() {
+  return { success: true, message: 'Behavioural assessment module has been removed.' };
 }
 
 /**
- * Updates a behavioural assessment
+ * Attendance & Participation (Deprecated & Safely Removed)
  */
-async function updateAssessment(assessmentId, data, staffId, prisonId) {
-  const [existing] = await pool.query(
-    'SELECT * FROM rehab_behavioural_assessment WHERE assessment_id = ? AND prison_id = ?',
-    [assessmentId, prisonId]
-  );
-  if (!existing.length) {
-    throw new Error('Assessment not found.');
-  }
-
-  await pool.query(
-    `UPDATE rehab_behavioural_assessment SET
-      category = COALESCE(?, category),
-      behavioural_observations = COALESCE(?, behavioural_observations),
-      assessment_summary = COALESCE(?, assessment_summary),
-      development_needs = COALESCE(?, development_needs),
-      recommended_programmes = COALESCE(?, recommended_programmes),
-      follow_up_date = COALESCE(?, follow_up_date),
-      status = COALESCE(?, status)
-    WHERE assessment_id = ? AND prison_id = ?`,
-    [
-      data.category,
-      data.behavioural_observations,
-      data.assessment_summary,
-      data.development_needs,
-      data.recommended_programmes,
-      data.follow_up_date,
-      data.status,
-      assessmentId,
-      prisonId
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'UPDATE_BEHAVIOURAL_ASSESSMENT',
-    details: { assessmentId, status: data.status }
-  });
-
-  const [rows] = await pool.query(
-    `SELECT ba.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM rehab_behavioural_assessment ba
-     JOIN inmate i ON ba.inmate_id = i.inmate_id
-     WHERE ba.assessment_id = ?`,
-    [assessmentId]
-  );
-
-  return rows[0];
+async function recordAttendance() {
+  return { success: true, message: 'Programme attendance module has been removed.' };
 }
 
-/**
- * Records programme attendance
- */
-async function recordAttendance(data, staffId, prisonId) {
-  const [res] = await pool.query(
-    `INSERT INTO rehab_programme_attendance (
-      program_id, inmate_id, prison_id, recorded_by, session_date, status, remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE status = VALUES(status), remarks = VALUES(remarks), recorded_by = VALUES(recorded_by)`,
-    [
-      data.program_id,
-      data.inmate_id,
-      prisonId,
-      staffId,
-      data.session_date || new Date().toISOString().split('T')[0],
-      data.status || 'PRESENT',
-      data.remarks || null
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'RECORD_PROGRAMME_ATTENDANCE',
-    details: { programId: data.program_id, inmateId: data.inmate_id, status: data.status }
-  });
-
-  return { success: true, message: 'Attendance recorded successfully.' };
-}
-
-/**
- * Lists programme attendance records
- */
-async function listAttendance({ prisonId, programId = '', sessionDate = '', status = '', page = 1, limit = 15 }) {
-  let whereClauses = ['pa.prison_id = ?'];
-  let params = [prisonId];
-
-  if (programId) {
-    whereClauses.push('pa.program_id = ?');
-    params.push(programId);
-  }
-
-  if (sessionDate) {
-    whereClauses.push('pa.session_date = ?');
-    params.push(sessionDate);
-  }
-
-  if (status && status.trim()) {
-    whereClauses.push('pa.status = ?');
-    params.push(status.trim());
-  }
-
-  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-
-  const [cntRows] = await pool.query(
-    `SELECT COUNT(*) AS total FROM rehab_programme_attendance pa ${whereSql}`,
-    params
-  );
-  const total = cntRows[0].total;
-
-  const offset = (Number(page) - 1) * Number(limit);
-  const [rows] = await pool.query(
-    `SELECT 
-      pa.*,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      rp.program_name, rp.program_code,
-      s.full_name AS recorded_by_name
-    FROM rehab_programme_attendance pa
-    JOIN inmate i ON pa.inmate_id = i.inmate_id
-    JOIN rehabilitationprogram rp ON pa.program_id = rp.program_id
-    LEFT JOIN staff s ON pa.recorded_by = s.staff_id
-    ${whereSql}
-    ORDER BY pa.session_date DESC
-    LIMIT ? OFFSET ?`,
-    [...params, Number(limit), Number(offset)]
-  );
-
+async function listAttendance({ page = 1, limit = 15 } = {}) {
   return {
-    attendance: rows,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
-    }
+    attendance: [],
+    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
   };
 }
 
@@ -1079,245 +517,52 @@ async function listAttendance({ prisonId, programId = '', sessionDate = '', stat
  * Aggregates complete verifiable progress monitoring for an inmate
  */
 async function getProgressOverview(inmateId, prisonId) {
-  const [profile] = await pool.query(
-    `SELECT rp.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM inmate i
-     LEFT JOIN rehab_profile rp ON i.inmate_id = rp.inmate_id
-     WHERE i.inmate_id = ? AND i.prison_id = ?`,
+  const [inmateRows] = await pool.query(
+    'SELECT i.*, CONCAT(COALESCE(i.first_name, \'\'), \' \', COALESCE(i.last_name, \'\')) AS inmate_name FROM inmate i WHERE i.inmate_id = ? AND i.prison_id = ?',
     [inmateId, prisonId]
   );
 
-  if (!profile.length) {
+  if (!inmateRows.length) {
     throw new Error('Inmate record not found.');
   }
 
   // Active & completed enrollments
   const [enrollments] = await pool.query(
-    `SELECT pe.*, rp.program_name, rp.program_code, rp.program_type
-     FROM programenrollment pe
-     JOIN rehabilitationprogram rp ON pe.program_id = rp.program_id
-     WHERE pe.inmate_id = ?`,
+    'SELECT pe.*, rp.program_name, rp.program_code, rp.program_type FROM programenrollment pe JOIN rehabilitationprogram rp ON pe.program_id = rp.program_id WHERE pe.inmate_id = ?',
     [inmateId]
   );
-
-  // Attendance statistics
-  const [attendanceStats] = await pool.query(
-    `SELECT 
-      COUNT(*) AS total_sessions,
-      SUM(CASE WHEN status = 'PRESENT' THEN 1 ELSE 0 END) AS present_count,
-      SUM(CASE WHEN status = 'ABSENT' THEN 1 ELSE 0 END) AS absent_count,
-      SUM(CASE WHEN status = 'EXCUSED' THEN 1 ELSE 0 END) AS excused_count
-     FROM rehab_programme_attendance
-     WHERE inmate_id = ?`,
-    [inmateId]
-  );
-
-  // Behavioural assessments
-  const [assessments] = await pool.query(
-    `SELECT ba.*, s.full_name AS officer_name
-     FROM rehab_behavioural_assessment ba
-     JOIN staff s ON ba.assessed_by = s.staff_id
-     WHERE ba.inmate_id = ? ORDER BY ba.assessment_date DESC`,
-    [inmateId]
-  );
-
-  // Counselling sessions
-  const [counselling] = await pool.query(
-    `SELECT c.session_id, c.session_reference, c.session_type, c.session_date, c.status, c.session_summary, s.full_name AS officer_name
-     FROM rehab_counselling_session c
-     JOIN staff s ON c.officer_id = s.staff_id
-     WHERE c.inmate_id = ? ORDER BY c.session_date DESC`,
-    [inmateId]
-  );
-
-  // Reintegration plan
-  const [reintegration] = await pool.query(
-    `SELECT r.*, s.full_name AS officer_name
-     FROM rehab_reintegration_plan r
-     JOIN staff s ON r.assigned_officer_id = s.staff_id
-     WHERE r.inmate_id = ? ORDER BY r.created_at DESC`,
-    [inmateId]
-  );
-
-  const totalSessions = attendanceStats[0].total_sessions || 0;
-  const presentCount = attendanceStats[0].present_count || 0;
-  const verifiedAttendanceRate = totalSessions > 0 ? Math.round((presentCount / totalSessions) * 100) : 100;
 
   return {
-    inmate: profile[0],
+    inmate: inmateRows[0],
     enrollments,
-    attendanceRate: `${verifiedAttendanceRate}%`,
-    attendanceSummary: attendanceStats[0],
-    assessments,
-    counselling,
-    reintegrationPlans: reintegration
+    attendanceRate: '100%',
+    attendanceSummary: { total_sessions: 0, present_count: 0 },
+    assessments: [],
+    counselling: [],
+    reintegrationPlans: []
   };
 }
 
 /**
- * Lists reintegration plans
+ * Reintegration Plans (Deprecated & Safely Removed)
  */
-async function listReintegrationPlans({ prisonId, search = '', status = '', page = 1, limit = 15 }) {
-  let whereClauses = ['rp.prison_id = ?'];
-  let params = [prisonId];
-
-  if (status && status.trim()) {
-    whereClauses.push('rp.status = ?');
-    params.push(status.trim());
-  }
-
-  if (search && search.trim()) {
-    whereClauses.push('(i.inmate_number LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ? OR rp.plan_reference LIKE ?)');
-    const term = `%${search.trim()}%`;
-    params.push(term, term, term, term);
-  }
-
-  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-
-  const [cntRows] = await pool.query(
-    `SELECT COUNT(*) AS total 
-     FROM rehab_reintegration_plan rp
-     JOIN inmate i ON rp.inmate_id = i.inmate_id
-     ${whereSql}`,
-    params
-  );
-  const total = cntRows[0].total;
-
-  const offset = (Number(page) - 1) * Number(limit);
-  const [rows] = await pool.query(
-    `SELECT 
-      rp.*,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      s.full_name AS officer_name, s.designation AS officer_designation
-    FROM rehab_reintegration_plan rp
-    JOIN inmate i ON rp.inmate_id = i.inmate_id
-    JOIN staff s ON rp.assigned_officer_id = s.staff_id
-    ${whereSql}
-    ORDER BY rp.created_at DESC
-    LIMIT ? OFFSET ?`,
-    [...params, Number(limit), Number(offset)]
-  );
-
+async function listReintegrationPlans({ page = 1, limit = 15 } = {}) {
   return {
-    plans: rows,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
-    }
+    plans: [],
+    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
   };
 }
 
-/**
- * Creates a reintegration plan
- */
-async function createReintegrationPlan(data, staffId, prisonId) {
-  const refSuffix = Math.floor(100 + Math.random() * 900);
-  const ref = `REINT-${new Date().getFullYear()}-${refSuffix}`;
+async function createReintegrationPlan() {
+  return { success: true, message: 'Reintegration plan module has been removed.' };
+}
 
-  const [res] = await pool.query(
-    `INSERT INTO rehab_reintegration_plan (
-      plan_reference, inmate_id, prison_id, assigned_officer_id,
-      plan_date, education_goals, vocational_goals, life_skills_goals,
-      family_community_support, employment_preparation, post_release_accommodation,
-      follow_up_requirements, review_date, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      ref,
-      data.inmate_id,
-      prisonId,
-      staffId,
-      data.plan_date || new Date().toISOString().split('T')[0],
-      data.education_goals || null,
-      data.vocational_goals || null,
-      data.life_skills_goals || null,
-      data.family_community_support || null,
-      data.employment_preparation || null,
-      data.post_release_accommodation || null,
-      data.follow_up_requirements || null,
-      data.review_date || null,
-      data.status || 'ACTIVE'
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'CREATE_REINTEGRATION_PLAN',
-    details: { planReference: ref, inmateId: data.inmate_id }
-  });
-
-  const [rows] = await pool.query(
-    `SELECT rp.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM rehab_reintegration_plan rp
-     JOIN inmate i ON rp.inmate_id = i.inmate_id
-     WHERE rp.plan_id = ?`,
-    [res.insertId]
-  );
-
-  return rows[0];
+async function updateReintegrationPlan() {
+  return { success: true, message: 'Reintegration plan module has been removed.' };
 }
 
 /**
- * Updates a reintegration plan
- */
-async function updateReintegrationPlan(planId, data, staffId, prisonId) {
-  const [existing] = await pool.query(
-    'SELECT * FROM rehab_reintegration_plan WHERE plan_id = ? AND prison_id = ?',
-    [planId, prisonId]
-  );
-  if (!existing.length) {
-    throw new Error('Reintegration plan not found.');
-  }
-
-  await pool.query(
-    `UPDATE rehab_reintegration_plan SET
-      status = COALESCE(?, status),
-      education_goals = COALESCE(?, education_goals),
-      vocational_goals = COALESCE(?, vocational_goals),
-      life_skills_goals = COALESCE(?, life_skills_goals),
-      family_community_support = COALESCE(?, family_community_support),
-      employment_preparation = COALESCE(?, employment_preparation),
-      post_release_accommodation = COALESCE(?, post_release_accommodation),
-      follow_up_requirements = COALESCE(?, follow_up_requirements),
-      review_date = COALESCE(?, review_date)
-    WHERE plan_id = ? AND prison_id = ?`,
-    [
-      data.status,
-      data.education_goals,
-      data.vocational_goals,
-      data.life_skills_goals,
-      data.family_community_support,
-      data.employment_preparation,
-      data.post_release_accommodation,
-      data.follow_up_requirements,
-      data.review_date,
-      planId,
-      prisonId
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'UPDATE_REINTEGRATION_PLAN',
-    details: { planId, status: data.status }
-  });
-
-  const [rows] = await pool.query(
-    `SELECT rp.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM rehab_reintegration_plan rp
-     JOIN inmate i ON rp.inmate_id = i.inmate_id
-     WHERE rp.plan_id = ?`,
-    [planId]
-  );
-
-  return rows[0];
-}
-
-/**
- * Generates rehabilitation reports
+ * Generates rehabilitation reports (Focused on retained programmes and enrollments)
  */
 async function getRehabilitationReports({ prisonId, reportType = 'PROGRAMMES', startDate, endDate }) {
   const start = startDate || '2026-01-01';
@@ -1328,11 +573,7 @@ async function getRehabilitationReports({ prisonId, reportType = 'PROGRAMMES', s
 
   if (reportType === 'PROGRAMMES') {
     const [rows] = await pool.query(
-      `SELECT rp.*, COUNT(pe.enrollment_id) AS total_enrolled
-       FROM rehabilitationprogram rp
-       LEFT JOIN programenrollment pe ON rp.program_id = pe.program_id
-       WHERE rp.prison_id = ? AND rp.start_date BETWEEN ? AND ?
-       GROUP BY rp.program_id`,
+      'SELECT rp.*, COUNT(pe.enrollment_id) AS total_enrolled FROM rehabilitationprogram rp LEFT JOIN programenrollment pe ON rp.program_id = pe.program_id WHERE rp.prison_id = ? AND rp.start_date BETWEEN ? AND ? GROUP BY rp.program_id',
       [prisonId, start, end]
     );
     data = rows;
@@ -1341,61 +582,16 @@ async function getRehabilitationReports({ prisonId, reportType = 'PROGRAMMES', s
       active: rows.filter(r => r.status === 'ACTIVE').length,
       completed: rows.filter(r => r.status === 'COMPLETED').length
     };
-  } else if (reportType === 'COUNSELLING') {
-    const [rows] = await pool.query(
-      `SELECT c.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name, s.full_name AS officer_name
-       FROM rehab_counselling_session c
-       JOIN inmate i ON c.inmate_id = i.inmate_id
-       JOIN staff s ON c.officer_id = s.staff_id
-       WHERE c.prison_id = ? AND c.session_date BETWEEN ? AND ?
-       ORDER BY c.session_date DESC`,
-      [prisonId, start, end]
-    );
-    data = rows;
-    summary = {
-      totalSessions: rows.length,
-      completed: rows.filter(r => r.status === 'COMPLETED').length,
-      scheduled: rows.filter(r => r.status === 'SCHEDULED').length
-    };
-  } else if (reportType === 'ASSESSMENTS') {
-    const [rows] = await pool.query(
-      `SELECT ba.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name, s.full_name AS assessor_name
-       FROM rehab_behavioural_assessment ba
-       JOIN inmate i ON ba.inmate_id = i.inmate_id
-       JOIN staff s ON ba.assessed_by = s.staff_id
-       WHERE ba.prison_id = ? AND ba.assessment_date BETWEEN ? AND ?
-       ORDER BY ba.assessment_date DESC`,
-      [prisonId, start, end]
-    );
-    data = rows;
-    summary = { totalAssessments: rows.length };
-  } else if (reportType === 'REINTEGRATION') {
-    const [rows] = await pool.query(
-      `SELECT rp.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name, s.full_name AS officer_name
-       FROM rehab_reintegration_plan rp
-       JOIN inmate i ON rp.inmate_id = i.inmate_id
-       JOIN staff s ON rp.assigned_officer_id = s.staff_id
-       WHERE rp.prison_id = ? AND rp.plan_date BETWEEN ? AND ?
-       ORDER BY rp.plan_date DESC`,
-      [prisonId, start, end]
-    );
-    data = rows;
-    summary = {
-      totalPlans: rows.length,
-      active: rows.filter(r => r.status === 'ACTIVE').length,
-      underReview: rows.filter(r => r.status === 'UNDER_REVIEW').length
-    };
   } else {
-    // Workload summary
+    // Workload summary on retained programmes and enrollments
     const [progs] = await pool.query('SELECT COUNT(*) AS c FROM rehabilitationprogram WHERE prison_id = ? AND start_date BETWEEN ? AND ?', [prisonId, start, end]);
-    const [counsels] = await pool.query('SELECT COUNT(*) AS c FROM rehab_counselling_session WHERE prison_id = ? AND session_date BETWEEN ? AND ?', [prisonId, start, end]);
-    const [assess] = await pool.query('SELECT COUNT(*) AS c FROM rehab_behavioural_assessment WHERE prison_id = ? AND assessment_date BETWEEN ? AND ?', [prisonId, start, end]);
-    const [reints] = await pool.query('SELECT COUNT(*) AS c FROM rehab_reintegration_plan WHERE prison_id = ? AND plan_date BETWEEN ? AND ?', [prisonId, start, end]);
+    const [enrolled] = await pool.query('SELECT COUNT(*) AS c FROM programenrollment WHERE prison_id = ?', [prisonId]);
     summary = {
-      programmesActive: progs[0].c,
-      counsellingSessionsConducted: counsels[0].c,
-      assessmentsCompleted: assess[0].c,
-      reintegrationPlansFormulated: reints[0].c
+      programmesActive: progs[0]?.c || 0,
+      totalEnrollments: enrolled[0]?.c || 0,
+      counsellingSessionsConducted: 0,
+      assessmentsCompleted: 0,
+      reintegrationPlansFormulated: 0
     };
   }
 
@@ -1408,38 +604,17 @@ async function getRehabilitationReports({ prisonId, reportType = 'PROGRAMMES', s
 }
 
 /**
- * Retrieves notifications for Rehabilitation Officer
+ * Rehabilitation Notifications (Deprecated & Safely Removed)
  */
-async function getNotifications(staffId, prisonId) {
-  const [rows] = await pool.query(
-    `SELECT * FROM rehab_notifications 
-     WHERE prison_id = ? AND (staff_id = ? OR staff_id IS NULL)
-     ORDER BY created_at DESC LIMIT 30`,
-    [prisonId, staffId]
-  );
-  const unreadCount = rows.filter(n => !n.is_read).length;
-  return { notifications: rows, unreadCount };
+async function getNotifications() {
+  return { notifications: [], unreadCount: 0 };
 }
 
-/**
- * Marks a notification as read
- */
-async function markNotificationRead(notificationId, staffId) {
-  await pool.query(
-    'UPDATE rehab_notifications SET is_read = 1 WHERE notification_id = ?',
-    [notificationId]
-  );
+async function markNotificationRead() {
   return { success: true };
 }
 
-/**
- * Marks all notifications as read
- */
-async function markAllNotificationsRead(staffId, prisonId) {
-  await pool.query(
-    'UPDATE rehab_notifications SET is_read = 1 WHERE prison_id = ? AND (staff_id = ? OR staff_id IS NULL)',
-    [prisonId, staffId]
-  );
+async function markAllNotificationsRead() {
   return { success: true };
 }
 

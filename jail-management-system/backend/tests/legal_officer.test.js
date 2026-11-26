@@ -159,7 +159,6 @@ test('Legal Officer Module - End-to-End Workflow & Security Tests', async (t) =>
       if (createdCaseId) {
         await pool.execute('DELETE FROM courthearing WHERE case_id = ?', [createdCaseId]);
         await pool.execute('DELETE FROM legal_document WHERE case_id = ?', [createdCaseId]);
-        await pool.execute('DELETE FROM legal_representation WHERE case_id = ?', [createdCaseId]);
         await pool.execute('DELETE FROM courtcase WHERE case_id = ?', [createdCaseId]);
       }
       await pool.execute('DELETE FROM mfa_recovery_codes WHERE user_id IN (SELECT user_id FROM useraccount WHERE username IN (?, ?))', [TEST_ADMIN_USERNAME, TEST_LEGAL_USERNAME]);

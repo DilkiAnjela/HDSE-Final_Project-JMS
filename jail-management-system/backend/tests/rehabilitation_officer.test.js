@@ -147,14 +147,8 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       const staffIds = staffRows.map(r => r.staff_id);
       if (staffIds.length > 0) {
         const placeholders = staffIds.map(() => '?').join(',');
-        await pool.query(`DELETE FROM rehab_programme_attendance WHERE recorded_by IN (${placeholders})`, staffIds);
-        await pool.query(`DELETE FROM rehab_counselling_session WHERE officer_id IN (${placeholders})`, staffIds);
-        await pool.query(`DELETE FROM rehab_behavioural_assessment WHERE assessed_by IN (${placeholders})`, staffIds);
-        await pool.query(`DELETE FROM rehab_reintegration_plan WHERE assigned_officer_id IN (${placeholders})`, staffIds);
-        await pool.query(`DELETE FROM rehab_profile WHERE assigned_officer_id IN (${placeholders})`, staffIds);
         await pool.query(`DELETE FROM programenrollment WHERE enrolled_by IN (${placeholders})`, staffIds);
         await pool.query(`DELETE FROM rehabilitationprogram WHERE assigned_officer_id IN (${placeholders})`, staffIds);
-        await pool.query(`DELETE FROM rehab_notifications WHERE staff_id IN (${placeholders})`, staffIds);
         await pool.query(`DELETE FROM audit_logs WHERE user_id IN (SELECT user_id FROM useraccount WHERE staff_id IN (${placeholders}))`, staffIds);
         await pool.query(`DELETE FROM account_activation_tokens WHERE user_id IN (SELECT user_id FROM useraccount WHERE staff_id IN (${placeholders}))`, staffIds);
         await pool.query(`DELETE FROM mfa_recovery_codes WHERE user_id IN (SELECT user_id FROM useraccount WHERE staff_id IN (${placeholders}))`, staffIds);
@@ -348,38 +342,7 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
 
     let createdProfileId;
 
-    await t.test('8. Prisoner Rehabilitation Profiles CRUD', async () => {
-      const [inmateRows] = await pool.query('SELECT inmate_id FROM inmate WHERE prison_id = 1 LIMIT 1');
-      if (inmateRows.length > 0) testInmateId = inmateRows[0].inmate_id;
-
-      const createRes = await rehClient.post('/api/rehabilitation/profiles', {
-        inmate_id: testInmateId,
-        risk_level: 'MEDIUM',
-        assessment_status: 'COMPLETED',
-        progress_status: 'SATISFACTORY',
-        personal_development_goals: 'Complete secondary education and electrical wiring certification.',
-        education_interests: 'GCE O/L Mathematics, English',
-        vocational_interests: 'Electrical wiring',
-        notes: 'Motivated inmate with positive outlook.'
-      });
-      assert.strictEqual(createRes.status, 201);
-      createdProfileId = createRes.data.data.profile_id;
-      assert.ok(createdProfileId);
-
-      const listRes = await rehClient.get('/api/rehabilitation/profiles');
-      assert.strictEqual(listRes.status, 200);
-      assert.ok(listRes.data.data.length > 0);
-
-      const getRes = await rehClient.get(`/api/rehabilitation/profiles/${createdProfileId}`);
-      assert.strictEqual(getRes.status, 200);
-      assert.strictEqual(getRes.data.data.risk_level, 'MEDIUM');
-
-      const updateRes = await rehClient.put(`/api/rehabilitation/profiles/${createdProfileId}`, {
-        progress_status: 'EXCELLENT'
-      });
-      assert.strictEqual(updateRes.status, 200);
-      assert.strictEqual(updateRes.data.data.progress_status, 'EXCELLENT');
-    });
+    await t.test('8. Prisoner Rehabilitation Profiles CRUD (Safely Removed)', { skip: 'Entity rehab_profile removed per prompt' }, async () => {});
 
     let createdProgramId;
 
@@ -438,71 +401,11 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
 
     let createdSessionId;
 
-    await t.test('11. Counselling Management (Confidential Notes Protection)', async () => {
-      const schedRes = await rehClient.post('/api/rehabilitation/counselling', {
-        inmate_id: testInmateId,
-        session_type: 'INDIVIDUAL',
-        session_date: '2026-11-25',
-        session_time: '14:00:00',
-        session_summary: 'Anger management and emotional regulation evaluation.',
-        confidential_notes: 'Patient showed vulnerability regarding family separation.',
-        follow_up_date: '2026-12-05'
-      });
-      assert.strictEqual(schedRes.status, 201);
-      createdSessionId = schedRes.data.data.session_id;
+    await t.test('11. Counselling Management (Safely Removed)', { skip: 'Entity rehab_counselling_session removed per prompt' }, async () => {});
 
-      const listRes = await rehClient.get('/api/rehabilitation/counselling');
-      assert.strictEqual(listRes.status, 200);
-      assert.ok(listRes.data.data.length > 0);
+    await t.test('12. Behavioural Assessments CRUD (Safely Removed)', { skip: 'Entity rehab_behavioural_assessment removed per prompt' }, async () => {});
 
-      const updateRes = await rehClient.put(`/api/rehabilitation/counselling/${createdSessionId}`, {
-        status: 'COMPLETED',
-        confidential_notes: 'Updated confidential clinical observations.'
-      });
-      assert.strictEqual(updateRes.status, 200);
-      assert.strictEqual(updateRes.data.data.status, 'COMPLETED');
-    });
-
-    let createdAssessmentId;
-
-    await t.test('12. Behavioural Assessments CRUD', async () => {
-      const createRes = await rehClient.post('/api/rehabilitation/assessments', {
-        inmate_id: testInmateId,
-        category: 'GENERAL_CONDUCT',
-        assessment_date: '2026-11-23',
-        behavioural_observations: 'Calm, cooperative with fellow peers and officers.',
-        assessment_summary: 'Low risk of disturbance, highly suited for peer mentor role.',
-        development_needs: 'Advanced vocational leadership.',
-        status: 'COMPLETED'
-      });
-      assert.strictEqual(createRes.status, 201);
-      createdAssessmentId = createRes.data.data.assessment_id;
-
-      const listRes = await rehClient.get('/api/rehabilitation/assessments');
-      assert.strictEqual(listRes.status, 200);
-      assert.ok(listRes.data.data.length > 0);
-
-      const updateRes = await rehClient.put(`/api/rehabilitation/assessments/${createdAssessmentId}`, {
-        development_needs: 'Leadership and computer literacy training.'
-      });
-      assert.strictEqual(updateRes.status, 200);
-      assert.strictEqual(updateRes.data.data.development_needs, 'Leadership and computer literacy training.');
-    });
-
-    await t.test('13. Attendance & Participation Recording', async () => {
-      const recordRes = await rehClient.post('/api/rehabilitation/attendance', {
-        program_id: createdProgramId,
-        inmate_id: testInmateId,
-        session_date: '2026-11-23',
-        status: 'PRESENT',
-        remarks: 'Punctual and actively engaged in workshop.'
-      });
-      assert.strictEqual(recordRes.status, 201);
-
-      const listRes = await rehClient.get(`/api/rehabilitation/attendance?programId=${createdProgramId}`);
-      assert.strictEqual(listRes.status, 200);
-      assert.ok(listRes.data.data.length > 0);
-    });
+    await t.test('13. Attendance & Participation Recording (Safely Removed)', { skip: 'Entity rehab_programme_attendance removed per prompt' }, async () => {});
 
     await t.test('14. Progress Monitoring (Aggregated Progress Overview)', async () => {
       const progRes = await rehClient.get(`/api/rehabilitation/progress/${testInmateId}`);
@@ -512,38 +415,9 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       const progress = progRes.data.data;
       assert.ok(progress.inmate);
       assert.ok(Array.isArray(progress.enrollments));
-      assert.ok(typeof progress.attendanceRate === 'string');
-      assert.ok(Array.isArray(progress.assessments));
-      assert.ok(Array.isArray(progress.counselling));
     });
 
-    let createdPlanId;
-
-    await t.test('15. Reintegration Planning CRUD', async () => {
-      const createRes = await rehClient.post('/api/rehabilitation/reintegration', {
-        inmate_id: testInmateId,
-        plan_date: '2026-11-23',
-        vocational_goals: 'Establish an independent carpentry workshop.',
-        employment_preparation: 'Resume prepared; linked with Vocational Authority.',
-        post_release_accommodation: 'Family residence in Gampaha.',
-        family_community_support: 'Spouse and parents actively supportive.',
-        review_date: '2026-12-15',
-        status: 'ACTIVE'
-      });
-      assert.strictEqual(createRes.status, 201);
-      createdPlanId = createRes.data.data.plan_id;
-
-      const listRes = await rehClient.get('/api/rehabilitation/reintegration');
-      assert.strictEqual(listRes.status, 200);
-      assert.ok(listRes.data.data.length > 0);
-
-      const updateRes = await rehClient.put(`/api/rehabilitation/reintegration/${createdPlanId}`, {
-        status: 'ACTIVE',
-        employment_preparation: 'Tool sponsorship identified.'
-      });
-      assert.strictEqual(updateRes.status, 200);
-      assert.strictEqual(updateRes.data.data.employment_preparation, 'Tool sponsorship identified.');
-    });
+    await t.test('15. Reintegration Planning CRUD (Safely Removed)', { skip: 'Entity rehab_reintegration_plan removed per prompt' }, async () => {});
 
     await t.test('16. Rehabilitation Reports Generation', async () => {
       const progReport = await rehClient.get('/api/rehabilitation/reports?reportType=PROGRAMMES');

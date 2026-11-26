@@ -2,6 +2,7 @@ const pool = require('../config/database');
 const { logAuditEvent } = require('./auditService');
 const { issueActivationInvitation } = require('./activationService');
 const { ALL_ROLES, ACCOUNT_STATUS } = require('../config/security');
+const { generateNextCode } = require('./idGeneratorService');
 
 /**
  * Creates a login useraccount for an existing staff member
@@ -32,14 +33,15 @@ async function createAccountForExistingStaff({ staffId, username, role, adminUse
     throw error;
   }
 
-  // 4. Insert useraccount with PENDING_ACTIVATION
+  // 4. Generate unique user_code and insert useraccount with PENDING_ACTIVATION
+  const userCode = await generateNextCode('USER_ACCOUNT');
   const [userRes] = await pool.execute(
     `INSERT INTO useraccount (
-      staff_id, username, password_hash, role,
+      user_code, staff_id, username, password_hash, role,
       two_factor_enabled, two_factor_secret_encrypted,
       failed_login_attempts, locked_until, account_status, created_at
-    ) VALUES (?, ?, NULL, ?, 0, NULL, 0, NULL, 'PENDING_ACTIVATION', NOW())`,
-    [staffId, username.trim(), role]
+    ) VALUES (?, ?, ?, NULL, ?, 0, NULL, 0, NULL, 'PENDING_ACTIVATION', NOW())`,
+    [userCode, staffId, username.trim(), role]
   );
 
   const userId = userRes.insertId;
@@ -122,7 +124,7 @@ async function listUserAccounts({ search = '', role = '', status = '', page = 1,
 
   const query = `
     SELECT 
-      u.user_id, u.staff_id, u.username, u.role, u.account_status,
+      u.user_id, u.user_code, u.staff_id, u.username, u.role, u.account_status,
       u.two_factor_enabled, u.failed_login_attempts, u.locked_until,
       u.last_login, u.created_at, u.updated_at,
       s.staff_number, s.full_name, s.NIC, s.designation, s.department, s.prison_id, p.prison_name, s.email, s.phone,
@@ -154,7 +156,7 @@ async function listUserAccounts({ search = '', role = '', status = '', page = 1,
 async function getUserAccountById(userId) {
   const [rows] = await pool.query(
     `SELECT 
-      u.user_id, u.staff_id, u.username, u.role, u.account_status,
+      u.user_id, u.user_code, u.staff_id, u.username, u.role, u.account_status,
       u.two_factor_enabled, u.failed_login_attempts, u.locked_until,
       u.last_login, u.created_at, u.updated_at,
       s.staff_number, s.full_name, s.NIC, s.designation, s.department, s.email, s.phone,

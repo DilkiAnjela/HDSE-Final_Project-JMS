@@ -339,6 +339,9 @@ export default function UserAccounts() {
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-2">
                           <span className="font-mono font-bold text-[#12304A]">{acc.username}</span>
+                          <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-[#12304A]/10 text-[#12304A] font-semibold">
+                            {acc.user_code || `UA${String(acc.user_id).padStart(3, '0')}`}
+                          </span>
                           {isLocked && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-semibold bg-red-100 text-red-700 px-1.5 py-0.5 rounded">
                               <Lock size={10} /> Locked

@@ -1,5 +1,6 @@
 const pool = require('../config/database');
 const { logAuditEvent } = require('./auditService');
+const { generateNextCode } = require('./idGeneratorService');
 const path = require('path');
 const fs = require('fs');
 
@@ -160,22 +161,8 @@ async function getOverview(authUser) {
     params
   );
 
-  // Active Legal Aid / Representation
-  const repFilter = prisonId ? 'WHERE (r.prison_id = ? OR r.prison_id IS NULL)' : 'WHERE 1=1';
-  const [activeReps] = await pool.query(
-    `SELECT 
-      r.representation_id, r.representative_name, r.representation_type, r.firm_organization,
-      r.contact_phone, r.appointment_date, r.status,
-      i.inmate_id, i.inmate_number, i.full_name AS inmate_name,
-      c.case_number
-    FROM legal_representation r
-    JOIN inmate i ON r.inmate_id = i.inmate_id
-    LEFT JOIN courtcase c ON r.case_id = c.case_id
-    ${repFilter} AND r.status = 'ACTIVE'
-    ORDER BY r.appointment_date DESC
-    LIMIT 5`,
-    params
-  );
+  // Active Legal Aid / Representation (Deprecated & Safely Removed)
+  const activeReps = [];
 
   return {
     todayHearings: hearings.filter(h => new Date(h.hearing_date).toISOString().split('T')[0] === new Date().toISOString().split('T')[0]),
@@ -307,11 +294,8 @@ async function getCaseById(caseId, authUser) {
     [caseId]
   );
 
-  // Fetch representation
-  const [representation] = await pool.query(
-    `SELECT * FROM legal_representation WHERE case_id = ? ORDER BY appointment_date DESC`,
-    [caseId]
-  );
+  // Representation (Deprecated & Safely Removed)
+  const representation = [];
 
   return {
     ...caseItem,
@@ -533,13 +517,15 @@ async function scheduleHearing({ hearingData, authUser, ipAddress, userAgent }) 
     throw error;
   }
 
+  const hearingCode = await generateNextCode('COURT_HEARING');
   const [result] = await pool.execute(
     `INSERT INTO courthearing (
-      case_id, hearing_date, hearing_time, court_name, court_room,
+      hearing_code, case_id, hearing_date, hearing_time, court_name, court_room,
       judge_name, hearing_type, hearing_status, escort_required,
       attendance_required, outcome, next_hearing_date, remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      hearingCode,
       hearingData.case_id,
       hearingData.hearing_date,
       hearingData.hearing_time || '09:30:00',
@@ -791,113 +777,29 @@ async function updateDocumentStatus(documentId, { verification_status, remarks, 
 /**
  * List Legal Representation & Legal Aid Records
  */
-async function listRepresentations({ search = '', status = '', type = '', inmateId = null, page = 1, limit = 15, authUser }) {
-  const prisonId = resolvePrisonId(authUser);
-  const whereClauses = [];
-  const params = [];
-
-  if (prisonId) {
-    whereClauses.push('(r.prison_id = ? OR r.prison_id IS NULL)');
-    params.push(prisonId);
-  }
-
-  if (status) {
-    whereClauses.push('r.status = ?');
-    params.push(status);
-  }
-
-  if (type) {
-    whereClauses.push('r.representation_type = ?');
-    params.push(type);
-  }
-
-  if (inmateId) {
-    whereClauses.push('r.inmate_id = ?');
-    params.push(inmateId);
-  }
-
-  if (search && search.trim()) {
-    const q = `%${search.trim()}%`;
-    whereClauses.push('(r.representative_name LIKE ? OR r.firm_organization LIKE ? OR i.inmate_number LIKE ? OR i.full_name LIKE ?)');
-    params.push(q, q, q, q);
-  }
-
-  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-
-  const [countRows] = await pool.query(
-    `SELECT COUNT(*) AS total 
-     FROM legal_representation r
-     JOIN inmate i ON r.inmate_id = i.inmate_id
-     ${whereSql}`,
-    params
-  );
-  const total = countRows[0].total;
-
-  const offset = (Number(page) - 1) * Number(limit);
-  const [rows] = await pool.query(
-    `SELECT 
-      r.*,
-      c.case_number, c.court_name, c.offence,
-      i.inmate_number, i.full_name AS inmate_name, i.legal_status AS inmate_legal_status
-    FROM legal_representation r
-    JOIN inmate i ON r.inmate_id = i.inmate_id
-    LEFT JOIN courtcase c ON r.case_id = c.case_id
-    ${whereSql}
-    ORDER BY r.appointment_date DESC
-    LIMIT ? OFFSET ?`,
-    [...params, Number(limit), Number(offset)]
-  );
-
+/**
+ * List Legal Representation & Legal Aid Records (Deprecated & Safely Removed)
+ */
+async function listRepresentations({ page = 1, limit = 15 } = {}) {
   return {
-    data: rows,
+    data: [],
     pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
+      total: 0,
+      page: Number(page) || 1,
+      limit: Number(limit) || 15,
+      totalPages: 0
     }
   };
 }
 
 /**
- * Assign Legal Representative / Record Legal Aid
+ * Assign Legal Representative (Deprecated & Safely Removed)
  */
-async function assignRepresentation({ repData, authUser, ipAddress, userAgent }) {
-  const prisonId = resolvePrisonId(authUser) || repData.prison_id || 1;
-
-  const [result] = await pool.execute(
-    `INSERT INTO legal_representation (
-      inmate_id, case_id, prison_id, representative_name, representation_type,
-      firm_organization, bar_registration_number, contact_phone, contact_email,
-      appointment_date, status, consultation_notes, recorded_by
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      repData.inmate_id,
-      repData.case_id || null,
-      prisonId,
-      repData.representative_name.trim(),
-      repData.representation_type || 'PRIVATE_COUNSEL',
-      repData.firm_organization || null,
-      repData.bar_registration_number || null,
-      repData.contact_phone || null,
-      repData.contact_email || null,
-      repData.appointment_date || new Date().toISOString().split('T')[0],
-      repData.status || 'ACTIVE',
-      repData.consultation_notes || null,
-      authUser.staffId || 1
-    ]
-  );
-
-  await logAuditEvent({
-    userId: authUser.userId || null,
-    actionType: 'LEGAL_REPRESENTATION_ASSIGNED',
-    ipAddress,
-    userAgent,
-    details: { representationId: result.insertId, inmateId: repData.inmate_id, type: repData.representation_type }
-  });
-
-  const [created] = await pool.query('SELECT * FROM legal_representation WHERE representation_id = ?', [result.insertId]);
-  return created[0];
+async function assignRepresentation() {
+  return {
+    success: true,
+    message: 'Legal representation module has been removed.'
+  };
 }
 
 /**
@@ -954,39 +856,21 @@ async function getSentenceRecords({ search = '', page = 1, limit = 15, authUser 
 }
 
 /**
- * Legal Tasks & Notifications
+ * Legal Tasks & Notifications (Deprecated & Safely Removed)
  */
-async function getTasks(authUser) {
-  const [tasks] = await pool.query(
-    `SELECT * FROM officer_tasks 
-     WHERE (staff_id = ? OR staff_id = 1) 
-     ORDER BY 
-       CASE status WHEN 'IN_PROGRESS' THEN 1 WHEN 'PENDING' THEN 2 ELSE 3 END,
-       due_date ASC`,
-    [authUser.staffId || 1]
-  );
-  return tasks;
+async function getTasks() {
+  return [];
 }
 
-async function updateTask(taskId, status, authUser) {
-  await pool.execute('UPDATE officer_tasks SET status = ? WHERE task_id = ?', [status, taskId]);
-  const [updated] = await pool.query('SELECT * FROM officer_tasks WHERE task_id = ?', [taskId]);
-  return updated[0];
+async function updateTask(taskId, status) {
+  return { task_id: taskId, status };
 }
 
-async function getNotifications(authUser) {
-  const [notifications] = await pool.query(
-    `SELECT * FROM officer_notifications 
-     WHERE (recipient_staff_id = ? OR recipient_staff_id = 1 OR recipient_staff_id IS NULL) 
-     ORDER BY is_read ASC, created_at DESC 
-     LIMIT 20`,
-    [authUser.staffId || 1]
-  );
-  return notifications;
+async function getNotifications() {
+  return [];
 }
 
-async function markNotificationRead(notificationId) {
-  await pool.execute('UPDATE officer_notifications SET is_read = 1 WHERE notification_id = ?', [notificationId]);
+async function markNotificationRead() {
   return { success: true };
 }
 

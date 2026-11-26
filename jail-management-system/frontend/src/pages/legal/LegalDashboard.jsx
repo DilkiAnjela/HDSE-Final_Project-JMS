@@ -72,15 +72,6 @@ export default function LegalDashboard() {
   const [sentences, setSentences] = useState([]);
   const [sentenceSearch, setSentenceSearch] = useState('');
 
-  // 7. Legal Representation State
-  const [representations, setRepresentations] = useState([]);
-  const [repSearch, setRepSearch] = useState('');
-  const [repStatusFilter, setRepStatusFilter] = useState('');
-
-  // 8. Tasks & Notifications
-  const [tasks, setTasks] = useState([]);
-  const [notifications, setNotifications] = useState([]);
-
   // 9. Reports State
   const [reportType, setReportType] = useState('CASES_BY_STATUS');
   const [reportData, setReportData] = useState(null);
@@ -257,7 +248,7 @@ export default function LegalDashboard() {
     caseSearch, caseStatusFilter, casesPagination.page,
     hearingSearch, hearingStatusFilter, hearingDateFilter,
     docTypeFilter, docStatusFilter, docSearch,
-    sentenceSearch, repSearch, repStatusFilter, reportType,
+    sentenceSearch, reportType,
     prisonerSearch, prisonerStatusFilter, prisonerPagination.page
   ]);
 
@@ -502,12 +493,6 @@ export default function LegalDashboard() {
               <Clock size={14} /> Upcoming Hearings
             </button>
             <button
-              onClick={() => handleTabChange('tasks')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D9E2E8] bg-white hover:bg-gray-50 text-[#12304A] rounded-lg text-xs font-semibold shadow-sm transition-colors"
-            >
-              <CheckSquare size={14} /> Review Tasks
-            </button>
-            <button
               onClick={() => handleTabChange('reports')}
               className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D9E2E8] bg-white hover:bg-gray-50 text-[#12304A] rounded-lg text-xs font-semibold shadow-sm transition-colors"
             >
@@ -718,11 +703,8 @@ export default function LegalDashboard() {
           { key: 'hearings', label: 'Court Hearings', icon: Calendar },
           { key: 'documents', label: 'Court Orders & Documents', icon: ScrollText },
           { key: 'sentences', label: 'Sentence Information', icon: Award },
-          { key: 'legalaid', label: 'Legal Aid & Representation', icon: FileCheck },
           { key: 'updates', label: 'Case Updates', icon: Clock },
-          { key: 'tasks', label: 'Legal Tasks', icon: CheckSquare },
           { key: 'reports', label: 'Legal Reports', icon: BarChart3 },
-          { key: 'notifications', label: 'Notifications', icon: Bell }
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.key;
@@ -1292,7 +1274,10 @@ export default function LegalDashboard() {
                           </td>
                           <td className="px-4 py-3 font-semibold text-[#12304A]">
                             {h.inmate_name}
-                            <span className="block text-[10px] font-mono text-[#667085]">ID: #{h.inmate_id}</span>
+                            <span className="block text-[10px] font-mono text-[#667085]">
+                              {h.inmate_number || `IN${String(h.inmate_id).padStart(3, '0')}`}
+                              {h.hearing_code && ` · Hearing: ${h.hearing_code}`}
+                            </span>
                           </td>
                           <td className="px-4 py-3">
                             <div className="font-medium text-[#12304A]">{h.court_name}</div>
@@ -1387,7 +1372,7 @@ export default function LegalDashboard() {
                             Ref: <span className="font-mono font-medium text-[#1E5A7A]">{d.document_reference}</span> · Type: <span className="font-semibold">{d.document_type}</span>
                           </div>
                           <div className="text-[11px] text-[#667085] mt-1">
-                            Inmate: <strong className="text-[#12304A]">{d.inmate_name}</strong> (ID #{d.inmate_id})
+                            Inmate: <strong className="text-[#12304A]">{d.inmate_name}</strong> ({d.inmate_number || `IN${String(d.inmate_id).padStart(3, '0')}`})
                             {d.case_number && ` · Case: ${d.case_number}`}
                           </div>
                           {d.remarks && (
@@ -1535,7 +1520,7 @@ export default function LegalDashboard() {
                         Chambers/Org: <strong className="text-[#12304A]">{r.firm_organization || 'Independent Legal Chambers'}</strong>
                       </div>
                       <div className="text-[#667085] mt-0.5 flex flex-wrap gap-3">
-                        <span>Representing Inmate: <strong className="text-[#12304A]">{r.inmate_name}</strong> (ID #{r.inmate_id})</span>
+                        <span>Representing Inmate: <strong className="text-[#12304A]">{r.inmate_name}</strong> ({r.inmate_number || `IN${String(r.inmate_id).padStart(3, '0')}`})</span>
                         {r.contact_phone && <span>Phone: <span className="font-mono">{r.contact_phone}</span></span>}
                         {r.contact_email && <span>Email: {r.contact_email}</span>}
                       </div>
@@ -1638,51 +1623,6 @@ export default function LegalDashboard() {
                   ))}
                 </div>
               )}
-            </div>
-          )}
-
-          {/* TAB: TASKS */}
-          {activeTab === 'tasks' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm p-5">
-              <div className="flex justify-between items-center mb-6 pb-4 border-b border-[#D9E2E8]">
-                <div>
-                  <h2 className="text-sm font-bold text-[#12304A]">Pending Legal & Production Directives</h2>
-                  <p className="text-xs text-[#667085]">Official compliance tasks, court order verifications, and hearing briefs.</p>
-                </div>
-              </div>
-
-              <div className="space-y-2.5">
-                {tasks.map((t) => (
-                  <div key={t.task_id} className="p-3 rounded-lg border border-[#D9E2E8] bg-[#FAFCFD] flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="checkbox"
-                        checked={t.status === 'COMPLETED'}
-                        onChange={() => handleToggleTask(t.task_id, t.status)}
-                        className="rounded border-gray-300 text-[#12304A] focus:ring-[#6FB8C8] cursor-pointer"
-                      />
-                      <div>
-                        <div className={`font-semibold ${t.status === 'COMPLETED' ? 'line-through text-gray-400' : 'text-[#12304A]'}`}>
-                          {t.title}
-                        </div>
-                        <div className="text-[#667085] text-[11px] mt-0.5">{t.description}</div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {t.due_date && (
-                        <span className="font-mono text-[10px] text-[#667085]">
-                          Due: {new Date(t.due_date).toLocaleDateString()}
-                        </span>
-                      )}
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        t.priority === 'HIGH' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-700'
-                      }`}>
-                        {t.priority}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
             </div>
           )}
 

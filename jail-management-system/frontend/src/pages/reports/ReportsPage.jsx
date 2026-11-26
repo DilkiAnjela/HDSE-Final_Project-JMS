@@ -418,7 +418,9 @@ export default function ReportsPage() {
                 <tbody>
                   {history.map((r) => (
                     <tr key={r.report_id} className="border-b border-gray-100 hover:bg-gray-50/50">
-                      <td className="px-3 py-2 text-gray-500 font-mono">#{r.report_id}</td>
+                      <td className="px-3 py-2 text-[#12304A] font-mono font-semibold">
+                        {r.report_code || `REP${String(r.report_id).padStart(3, '0')}`}
+                      </td>
                       <td className="px-3 py-2 text-gray-800 font-medium max-w-[200px] truncate">{r.report_title}</td>
                       <td className="px-3 py-2 text-gray-600">{r.report_type}</td>
                       <td className="px-3 py-2 text-gray-600 whitespace-nowrap">
