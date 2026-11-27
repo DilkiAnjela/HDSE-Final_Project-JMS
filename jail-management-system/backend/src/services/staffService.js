@@ -44,16 +44,6 @@ async function createStaffWithOptionalAccount({
       ]
     );
 
-    // Link in prisonstaff junction
-    try {
-      await connection.execute(
-        'INSERT IGNORE INTO prisonstaff (prison_id, staff_id) VALUES (?, ?)',
-        [assignedPrisonId, staffId]
-      );
-    } catch (juncErr) {
-      console.warn('[StaffService] prisonstaff junction notice:', juncErr.message);
-    }
-
     let createdAccount = null;
 
     // 2. Insert into useraccount if requested
