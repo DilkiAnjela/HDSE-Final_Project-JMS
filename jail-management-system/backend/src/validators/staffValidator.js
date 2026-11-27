@@ -9,7 +9,7 @@ const createStaffSchema = z.object({
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
   designation: z.string().min(2, 'Designation is required').max(100),
   department: z.string().min(2, 'Department is required').max(100),
-  prison_id: z.number().int().positive().optional().nullable(),
+  prison_id: z.union([z.string().trim().min(1), z.number().int().positive()]).optional().nullable(),
   phone: z.string().max(20).optional().nullable(),
   email: z.string().email('Invalid email address').max(100).optional().nullable(),
   date_joined: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date joined must be YYYY-MM-DD'),
@@ -36,7 +36,7 @@ const updateStaffSchema = z.object({
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional(),
   designation: z.string().min(2).max(100).optional(),
   department: z.string().min(2).max(100).optional(),
-  prison_id: z.number().int().positive().optional().nullable(),
+  prison_id: z.union([z.string().trim().min(1), z.number().int().positive()]).optional().nullable(),
   phone: z.string().max(20).optional().nullable(),
   email: z.string().email().max(100).optional().nullable(),
   status: z.enum(['ACTIVE', 'INACTIVE', 'SUSPENDED']).optional()

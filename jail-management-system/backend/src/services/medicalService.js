@@ -2,6 +2,7 @@
 
 const pool = require('../config/database');
 const { logAuditEvent } = require('./auditService');
+const { generateNextCode } = require('./idGeneratorService');
 
 /**
  * Retrieves the medical officer's authenticated staff profile
@@ -206,17 +207,19 @@ async function getMedicalRecordById(recordId, prisonId) {
  * Creates or registers a new medical record
  */
 async function createMedicalRecord(data, staffId, prisonId) {
+  const medicalRecordId = await generateNextCode('MEDICAL_RECORD');
   const refSuffix = Math.floor(1000 + Math.random() * 9000);
   const recordReference = data.record_reference || `MED-REC-${new Date().getFullYear()}-${refSuffix}`;
 
-  const [res] = await pool.query(
+  await pool.query(
     `INSERT INTO medicalrecord (
-      record_reference, inmate_id, prison_id, assigned_medical_officer_id,
+      medical_record_id, record_reference, inmate_id, prison_id, assigned_medical_officer_id,
       blood_group, allergies, medical_conditions, medical_history, current_medications,
       diagnosis, checkup_details, treatment_details, medical_notes, status,
       last_checkup_date, next_checkup_date, record_date
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
     [
+      medicalRecordId,
       recordReference,
       data.inmate_id,
       prisonId,
@@ -241,11 +244,11 @@ async function createMedicalRecord(data, staffId, prisonId) {
     staffId,
     actionType: 'CREATE_MEDICAL_RECORD',
     resource: 'medicalrecord',
-    resourceId: res.insertId,
+    resourceId: medicalRecordId,
     details: { recordReference, inmateId: data.inmate_id }
   });
 
-  return getMedicalRecordById(res.insertId, prisonId);
+  return getMedicalRecordById(medicalRecordId, prisonId);
 }
 
 /**
@@ -457,16 +460,18 @@ async function listTreatments({ prisonId, status = '', search = '', page = 1, li
  * Creates a treatment record
  */
 async function createTreatment(data, staffId, prisonId) {
+  const treatmentId = await generateNextCode('MEDICAL_TREATMENT');
   const refSuffix = Math.floor(100 + Math.random() * 900);
   const ref = `TRT-${new Date().getFullYear()}-${refSuffix}`;
 
-  const [res] = await pool.query(
+  await pool.query(
     `INSERT INTO medical_treatment (
-      treatment_reference, inmate_id, prison_id, medical_officer_id,
+      treatment_id, treatment_reference, inmate_id, prison_id, medical_officer_id,
       treatment_category, diagnosis, start_date, end_date,
       status, follow_up_date, treatment_notes, progress_updates
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      treatmentId,
       ref,
       data.inmate_id,
       prisonId,
@@ -487,7 +492,7 @@ async function createTreatment(data, staffId, prisonId) {
     staffId,
     actionType: 'CREATE_TREATMENT_PLAN',
     resource: 'medical_treatment',
-    resourceId: res.insertId,
+    resourceId: treatmentId,
     details: { treatmentReference: ref, inmateId: data.inmate_id }
   });
 
@@ -496,7 +501,7 @@ async function createTreatment(data, staffId, prisonId) {
      FROM medical_treatment t
      JOIN inmate i ON t.inmate_id = i.inmate_id
      WHERE t.treatment_id = ?`,
-    [res.insertId]
+    [treatmentId]
   );
 
   return rows[0];

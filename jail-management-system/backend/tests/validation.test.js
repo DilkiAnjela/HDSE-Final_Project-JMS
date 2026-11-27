@@ -200,10 +200,10 @@ test('Validation & Exception Handling Comprehensive Tests', async (t) => {
   // =========================================================================
 
   const invalidIdRoutes = [
-    { path: '/api/officer/prisoners/not-a-number', label: 'officer/prisoners/:id' },
-    { path: '/api/staff/abc', label: 'staff/:id' },
-    { path: '/api/legal/cases/not-a-number', label: 'legal/cases/:id' },
-    { path: '/api/medical/records/xyz', label: 'medical/records/:id' },
+    { path: '/api/officer/prisoners/!@#$%', label: 'officer/prisoners/:id' },
+    { path: '/api/staff/!@#$%', label: 'staff/:id' },
+    { path: '/api/legal/cases/!@#$%', label: 'legal/cases/:id' },
+    { path: '/api/medical/records/!@#$%', label: 'medical/records/:id' },
     { path: '/api/rehabilitation/profiles/!!', label: 'rehabilitation/profiles/:id' }
   ];
 

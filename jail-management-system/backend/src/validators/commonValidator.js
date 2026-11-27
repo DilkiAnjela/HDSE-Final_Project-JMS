@@ -7,7 +7,7 @@ const { z } = require('zod');
  */
 
 const idParamSchema = z.object({
-  id: z.string().regex(/^\d+$/, 'ID parameter must be a positive integer')
+  id: z.string().trim().min(1, 'ID parameter is required').max(30, 'ID parameter must be at most 30 characters').regex(/^[A-Za-z0-9_-]+$/, 'ID parameter must be a valid alphanumeric identifier')
 });
 
 const paginationQuerySchema = z.object({

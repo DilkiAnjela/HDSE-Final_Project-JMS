@@ -1,4 +1,5 @@
 const pool = require('../config/database');
+const { generateNextCode } = require('./idGeneratorService');
 
 /**
  * Records an audit log entry in the MySQL audit_logs table
@@ -23,10 +24,11 @@ async function logAuditEvent({
 
     const cleanIp = ipAddress ? String(ipAddress).slice(0, 45) : null;
 
+    const logId = await generateNextCode('AUDIT_LOG');
     await pool.execute(
-      `INSERT INTO audit_logs (user_id, action_type, ip_address, user_agent, details, created_at)
-       VALUES (?, ?, ?, ?, ?, NOW())`,
-      [userId, actionType, cleanIp, userAgent ? String(userAgent).slice(0, 500) : null, detailsString]
+      `INSERT INTO audit_logs (log_id, user_id, action_type, ip_address, user_agent, details, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+      [logId, userId, actionType, cleanIp, userAgent ? String(userAgent).slice(0, 500) : null, detailsString]
     );
   } catch (error) {
     console.error('Failed to write audit log to MySQL:', error.message);

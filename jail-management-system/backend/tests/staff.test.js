@@ -45,14 +45,14 @@ test('Staff and Account Validator Tests', async (t) => {
 
   await t.test('createUserAccountSchema validates role and staffId', () => {
     const validAccount = {
-      staffId: 5,
+      staffId: 'STF001',
       username: 'nimal_officer',
       role: 'PRISON_OFFICER'
     };
     assert.strictEqual(createUserAccountSchema.safeParse(validAccount).success, true);
 
     const invalidRole = {
-      staffId: 5,
+      staffId: 'STF001',
       username: 'nimal_officer',
       role: 'INVALID_SUPER_ROLE'
     };

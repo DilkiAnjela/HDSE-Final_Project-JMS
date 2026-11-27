@@ -164,20 +164,21 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
   await cleanupTestData();
 
   // Seed test System Admin
+  const { generateCustomId } = require('../src/services/idGeneratorService');
   const adminHash = await argon2.hash('AdminSecure#2026', ARGON2_CONFIG);
-  const [admStaffRes] = await pool.query(
-    `INSERT INTO staff (staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
-     VALUES (?, 'Test Admin Medical', ?, '1985-01-01', 'OTHER', 'System Administrator', 'IT & Security', 1, '+94770001122', 'adm.med@jail.gov.lk', '2023-01-01', 'ACTIVE')`,
-    [TEST_ADMIN_STAFF_NUM, TEST_ADMIN_NIC]
+  adminStaffId = await generateCustomId('staff', pool);
+  await pool.query(
+    `INSERT INTO staff (staff_id, staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
+     VALUES (?, ?, 'Test Admin Medical', ?, '1985-01-01', 'OTHER', 'System Administrator', 'IT & Security', 'PRN001', '+94770001122', 'adm.med@jail.gov.lk', '2023-01-01', 'ACTIVE')`,
+    [adminStaffId, TEST_ADMIN_STAFF_NUM, TEST_ADMIN_NIC]
   );
-  adminStaffId = admStaffRes.insertId;
 
-  const [admUserRes] = await pool.query(
-    `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at)
-     VALUES (?, ?, ?, 'SYSTEM_ADMIN', 0, 'ACTIVE', NOW())`,
-    [adminStaffId, TEST_ADMIN_USERNAME, adminHash]
+  adminUserId = await generateCustomId('useraccount', pool);
+  await pool.query(
+    `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at)
+     VALUES (?, ?, ?, ?, 'SYSTEM_ADMIN', 0, 'ACTIVE', NOW())`,
+    [adminUserId, adminStaffId, TEST_ADMIN_USERNAME, adminHash]
   );
-  adminUserId = admUserRes.insertId;
 
   const adminClient = new TestClient(baseUrl);
   let medClient = new TestClient(baseUrl);
@@ -205,19 +206,19 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
   });
 
   await t.test('2. System Admin Provisions Medical Officer Profile', async () => {
-    const [staffRes] = await pool.query(
-      `INSERT INTO staff (staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
-       VALUES (?, 'Dr. Ruwan Test Wickramasinghe', ?, '1987-04-12', 'MALE', 'Medical Officer', 'Medical', 1, '+94778899001', ?, '2026-01-15', 'ACTIVE')`,
-      [TEST_MED_STAFF_NUM, TEST_MED_NIC, TEST_MED_EMAIL]
+    medStaffId = await generateCustomId('staff', pool);
+    await pool.query(
+      `INSERT INTO staff (staff_id, staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
+       VALUES (?, ?, 'Dr. Ruwan Test Wickramasinghe', ?, '1987-04-12', 'MALE', 'Medical Officer', 'Medical', 'PRN001', '+94778899001', ?, '2026-01-15', 'ACTIVE')`,
+      [medStaffId, TEST_MED_STAFF_NUM, TEST_MED_NIC, TEST_MED_EMAIL]
     );
-    medStaffId = staffRes.insertId;
 
-    const [userRes] = await pool.query(
-      `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
-       VALUES (?, ?, NULL, 'MEDICAL_OFFICER', 0, 'PENDING_ACTIVATION', NOW(), NOW())`,
-      [medStaffId, TEST_MED_USERNAME]
+    medUserId = await generateCustomId('useraccount', pool);
+    await pool.query(
+      `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, 'MEDICAL_OFFICER', 0, 'PENDING_ACTIVATION', NOW(), NOW())`,
+      [medUserId, medStaffId, TEST_MED_USERNAME]
     );
-    medUserId = userRes.insertId;
 
     // Verify linked user account
     const [userRows] = await pool.query('SELECT * FROM useraccount WHERE username = ?', [TEST_MED_USERNAME]);
@@ -233,10 +234,11 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
     const { rawToken, tokenHash } = createSecureToken();
     activationRawToken = rawToken;
 
+    const actId = await generateCustomId('account_activation_tokens', pool);
     await pool.query(
-      `INSERT INTO account_activation_tokens (user_id, token_hash, expires_at, is_used, created_at)
-       VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR), 0, NOW())`,
-      [medUserId, tokenHash]
+      `INSERT INTO account_activation_tokens (token_id, user_id, token_hash, expires_at, is_used, created_at)
+       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR), 0, NOW())`,
+      [actId, medUserId, tokenHash]
     );
 
     // Verify Medical Officer invitation email template
@@ -359,7 +361,7 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
 
     // Create record
     const createRes = await medClient.post('/api/medical/records', {
-      inmate_id: 1,
+      inmate_id: 'INM001',
       blood_group: 'O+',
       allergies: 'Latex, Codeine',
       medical_conditions: 'Mild Hypertension',
@@ -387,7 +389,7 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
   });
 
   await t.test('11. Inmate Chronological Medical History Aggregation', async () => {
-    const res = await medClient.get('/api/medical/history/1');
+    const res = await medClient.get('/api/medical/history/INM001');
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.data.success, true);
     assert.ok(res.data.data.inmate);
@@ -405,7 +407,7 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
 
   await t.test('14. Treatment Planning & Progress Updates', async () => {
     const trtRes = await medClient.post('/api/medical/treatments', {
-      inmate_id: 1,
+      inmate_id: 'INM001',
       treatment_category: 'CHRONIC_CARE',
       diagnosis: 'Dyslipidemia and borderline elevated fasting glucose',
       start_date: '2026-11-23',

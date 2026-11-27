@@ -4,6 +4,7 @@ const { hashToken } = require('../utils/cryptoUtils');
 const { generateActivationEmail } = require('../templates/activationEmail');
 const { sendEmail } = require('./emailService');
 const { ACTIVATION_TOKEN_EXPIRY_HOURS } = require('../config/security');
+const { generateNextCode } = require('./idGeneratorService');
 require('dotenv').config();
 
 /**
@@ -25,10 +26,11 @@ async function issueActivationInvitation({ userId, email, fullName, username }) 
   );
 
   // Store hashed token with 24-hour expiry
+  const tokenId = await generateNextCode('ACTIVATION_TOKEN');
   await pool.execute(
-    `INSERT INTO account_activation_tokens (user_id, token_hash, expires_at, is_used, created_at)
-     VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR), 0, NOW())`,
-    [userId, tokenHash, ACTIVATION_TOKEN_EXPIRY_HOURS || 24]
+    `INSERT INTO account_activation_tokens (token_id, user_id, token_hash, expires_at, is_used, created_at)
+     VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR), 0, NOW())`,
+    [tokenId, userId, tokenHash, ACTIVATION_TOKEN_EXPIRY_HOURS || 24]
   );
 
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';

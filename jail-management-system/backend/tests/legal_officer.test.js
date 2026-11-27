@@ -140,16 +140,19 @@ test('Legal Officer Module - End-to-End Workflow & Security Tests', async (t) =>
   await pool.execute('DELETE FROM staff WHERE staff_number IN (?, ?) OR NIC IN (?, ?)', [TEST_ADMIN_STAFF_NUM, TEST_LEGAL_STAFF_NUM, TEST_ADMIN_NIC, TEST_LEGAL_NIC]);
 
   // Create isolated admin in DB
+  const { generateCustomId } = require('../src/services/idGeneratorService');
   const adminPassHash = await argon2.hash('Admin@Legal2026!', ARGON2_CONFIG);
-  const [admStaffRes] = await pool.execute(
-    `INSERT INTO staff (staff_number, full_name, NIC, date_of_birth, gender, designation, department, phone, email, date_joined, status)
-     VALUES (?, 'Legal Test Admin', ?, '1985-01-01', 'MALE', 'System Administrator', 'Administration', '0770001111', 'adm.legal@test.lk', '2024-01-01', 'ACTIVE')`,
-    [TEST_ADMIN_STAFF_NUM, TEST_ADMIN_NIC]
+  const admStaffId = await generateCustomId('staff', pool);
+  await pool.execute(
+    `INSERT INTO staff (staff_id, staff_number, full_name, NIC, date_of_birth, gender, designation, department, phone, email, date_joined, status, prison_id)
+     VALUES (?, ?, 'Legal Test Admin', ?, '1985-01-01', 'MALE', 'System Administrator', 'Administration', '0770001111', 'adm.legal@test.lk', '2024-01-01', 'ACTIVE', 'PRN001')`,
+    [admStaffId, TEST_ADMIN_STAFF_NUM, TEST_ADMIN_NIC]
   );
-  const [admUserRes] = await pool.execute(
-    `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
-     VALUES (?, ?, ?, 'SYSTEM_ADMIN', 1, 'ACTIVE', NOW(), NOW())`,
-    [admStaffRes.insertId, TEST_ADMIN_USERNAME, adminPassHash]
+  const admUserId = await generateCustomId('useraccount', pool);
+  await pool.execute(
+    `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'SYSTEM_ADMIN', 1, 'ACTIVE', NOW(), NOW())`,
+    [admUserId, admStaffId, TEST_ADMIN_USERNAME, adminPassHash]
   );
 
   // Clean up on finish
@@ -175,29 +178,31 @@ test('Legal Officer Module - End-to-End Workflow & Security Tests', async (t) =>
 
   await t.test('1. System Admin Creates Legal Officer Profile & Provisions Account', async () => {
     // Authenticate admin (simulate pre-authenticated session for test simplicity)
-    const [staffRes] = await pool.execute(
-      `INSERT INTO staff (staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
-       VALUES (?, 'Advocate Nimali Jayawardena E2E', ?, '1989-08-12', 'FEMALE', 'Legal Officer', 'Legal Affairs', 1, '0778899001', ?, '2024-03-01', 'ACTIVE')`,
-      [TEST_LEGAL_STAFF_NUM, TEST_LEGAL_NIC, TEST_LEGAL_EMAIL]
+    const { generateCustomId } = require('../src/services/idGeneratorService');
+    legalStaffId = await generateCustomId('staff', pool);
+    await pool.execute(
+      `INSERT INTO staff (staff_id, staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
+       VALUES (?, ?, 'Advocate Nimali Jayawardena E2E', ?, '1989-08-12', 'FEMALE', 'Legal Officer', 'Legal Affairs', 'PRN001', '0778899001', ?, '2024-03-01', 'ACTIVE')`,
+      [legalStaffId, TEST_LEGAL_STAFF_NUM, TEST_LEGAL_NIC, TEST_LEGAL_EMAIL]
     );
-    legalStaffId = staffRes.insertId;
 
-    const [userRes] = await pool.execute(
-      `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
-       VALUES (?, ?, NULL, 'LEGAL_OFFICER', 0, 'PENDING_ACTIVATION', NOW(), NOW())`,
-      [legalStaffId, TEST_LEGAL_USERNAME]
+    legalUserId = await generateCustomId('useraccount', pool);
+    await pool.execute(
+      `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, 'LEGAL_OFFICER', 0, 'PENDING_ACTIVATION', NOW(), NOW())`,
+      [legalUserId, legalStaffId, TEST_LEGAL_USERNAME]
     );
-    legalUserId = userRes.insertId;
 
     // Issue actual token linked to useraccount
     const { createSecureToken } = require('../src/utils/tokenUtils');
     const { rawToken, tokenHash } = createSecureToken();
     legalActivationToken = rawToken;
 
+    const actId = await generateCustomId('account_activation_tokens', pool);
     await pool.execute(
-      `INSERT INTO account_activation_tokens (user_id, token_hash, expires_at, is_used, created_at)
-       VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR), 0, NOW())`,
-      [legalUserId, tokenHash]
+      `INSERT INTO account_activation_tokens (token_id, user_id, token_hash, expires_at, is_used, created_at)
+       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR), 0, NOW())`,
+      [actId, legalUserId, tokenHash]
     );
 
     // Verify Legal Officer email template generation
@@ -284,7 +289,7 @@ test('Legal Officer Module - End-to-End Workflow & Security Tests', async (t) =>
   await t.test('6. Legal Case CRUD: Register, Retrieve, Filter and Update Case', async () => {
     // 1. Create Case
     const casePayload = {
-      inmate_id: 1,
+      inmate_id: 'INM001',
       case_number: 'HC-TEST-2026-999',
       court_name: 'High Court of Colombo',
       court_location: 'Hulftsdorp',
@@ -339,7 +344,7 @@ test('Legal Officer Module - End-to-End Workflow & Security Tests', async (t) =>
 
   await t.test('8. Legal Documents: Register, List & Download', async () => {
     const docRes = await legalClient.post('/api/legal/documents', {
-      inmate_id: 1,
+      inmate_id: 'INM001',
       case_id: createdCaseId,
       document_type: 'COURT_ORDER',
       title: 'Certified Production Order - HC-TEST-999',
@@ -366,7 +371,7 @@ test('Legal Officer Module - End-to-End Workflow & Security Tests', async (t) =>
     assert.ok(sentencesRes.data.data.length > 0);
 
     const repRes = await legalClient.post('/api/legal/representations', {
-      inmate_id: 1,
+      inmate_id: 'INM001',
       case_id: createdCaseId,
       representative_name: 'Counsel Rohan Weerasinghe, AAL',
       representation_type: 'STATE_LEGAL_AID',

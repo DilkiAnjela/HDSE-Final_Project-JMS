@@ -228,16 +228,18 @@ async function getProgrammeById(programId, prisonId) {
  * Creates a rehabilitation programme
  */
 async function createProgramme(data, staffId, prisonId) {
+  const programId = await generateNextCode('REHAB_PROGRAMME');
   const refSuffix = Math.floor(100 + Math.random() * 900);
   const code = data.program_code || `PRG-${new Date().getFullYear()}-${refSuffix}`;
 
-  const [res] = await pool.query(
+  await pool.query(
     `INSERT INTO rehabilitationprogram (
-      program_code, prison_id, assigned_officer_id, program_name,
+      program_id, program_code, prison_id, assigned_officer_id, program_name,
       program_type, description, objectives, start_date, end_date,
       duration, location, capacity, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      programId,
       code,
       prisonId,
       staffId,
@@ -258,10 +260,10 @@ async function createProgramme(data, staffId, prisonId) {
     userId: null,
     staffId,
     actionType: 'CREATE_REHAB_PROGRAMME',
-    details: { programCode: code, programName: data.program_name }
+    details: { programId, programCode: code, programName: data.program_name }
   });
 
-  return getProgrammeById(res.insertId, prisonId);
+  return getProgrammeById(programId, prisonId);
 }
 
 /**
@@ -364,15 +366,16 @@ async function listEnrollments({ prisonId, programId = '', status = '', page = 1
  * Enrolls a prisoner into a rehabilitation programme
  */
 async function enrollPrisoner(data, staffId, prisonId) {
-  const enrollmentCode = await generateNextCode('PROGRAMME_ENROLLMENT');
-  const [res] = await pool.query(
+  const enrollmentId = await generateNextCode('PROGRAMME_ENROLLMENT');
+  await pool.query(
     `INSERT INTO programenrollment (
-      enrollment_code, program_id, inmate_id, prison_id, enrolled_by,
+      enrollment_id, enrollment_code, program_id, inmate_id, prison_id, enrolled_by,
       enrollment_date, attendance, completion_status,
       overall_progress, performance, skills_acquired, rehabilitation_progress, officer_remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      enrollmentCode,
+      enrollmentId,
+      enrollmentId,
       data.program_id,
       data.inmate_id,
       prisonId,
@@ -392,7 +395,7 @@ async function enrollPrisoner(data, staffId, prisonId) {
     userId: null,
     staffId,
     actionType: 'ENROLL_PRISONER_REHAB',
-    details: { enrollmentId: res.insertId, programId: data.program_id, inmateId: data.inmate_id }
+    details: { enrollmentId, programId: data.program_id, inmateId: data.inmate_id }
   });
 
   const [rows] = await pool.query(
@@ -401,7 +404,7 @@ async function enrollPrisoner(data, staffId, prisonId) {
      JOIN inmate i ON pe.inmate_id = i.inmate_id
      LEFT JOIN rehabilitationprogram rp ON pe.program_id = rp.program_id
      WHERE pe.enrollment_id = ?`,
-    [res.insertId]
+    [enrollmentId]
   );
 
   return rows[0];

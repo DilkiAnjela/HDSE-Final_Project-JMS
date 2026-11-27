@@ -81,7 +81,7 @@ async function resolvePrisonId(authUser) {
     const [rows] = await pool.query('SELECT prison_id FROM staff WHERE staff_id = ?', [authUser.staffId]);
     return rows.length ? rows[0].prison_id : 1;
   }
-  return 1;
+  return 'PRN001';
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -677,14 +677,13 @@ async function generateReport({ reportType, dateFrom, dateTo, fileType = 'PDF', 
     }
   }
 
-  // Generate unique report code and insert initial metadata record
-  const reportCode = await generateNextCode('REPORT');
-  const [insertResult] = await pool.execute(
-    `INSERT INTO reports (report_code, report_type, report_title, date_from, date_to, file_type, status, staff_id, prison_id, user_account_id, generated_by_role)
-     VALUES (?, ?, ?, ?, ?, ?, 'GENERATING', ?, ?, ?, ?)`,
-    [reportCode, reportType, typeEntry.label, dateFrom || null, dateTo || null, fileType, authUser.staffId || null, prisonId, authUser.userId, role]
+  // Generate unique report ID and insert initial metadata record
+  const reportId = await generateNextCode('REPORT');
+  await pool.execute(
+    `INSERT INTO reports (report_id, report_code, report_type, report_title, date_from, date_to, file_type, status, staff_id, prison_id, user_account_id, generated_by_role)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'GENERATING', ?, ?, ?, ?)`,
+    [reportId, reportId, reportType, typeEntry.label, dateFrom || null, dateTo || null, fileType, authUser.staffId || null, prisonId, authUser.userId, role]
   );
-  const reportId = insertResult.insertId;
 
   try {
     // Execute data engine

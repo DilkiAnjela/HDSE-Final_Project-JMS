@@ -187,25 +187,28 @@ test('JMS Dual Login System Integration Test Suite', async (t) => {
 
     // Helper to seed a test user with TOTP 2FA enabled
     async function seedUser(userData) {
+      const { generateCustomId } = require('../src/services/idGeneratorService');
       const passwordHash = await argon2.hash(userData.password, ARGON2_CONFIG);
       const rawSecret = getTotpSecret();
       const encryptedSecret = encryptSecret(rawSecret);
 
-      const [staffRes] = await pool.query(
-        `INSERT INTO staff (staff_number, full_name, NIC, gender, date_of_birth, designation, department, phone, email, date_joined, status, prison_id)
-         VALUES (?, ?, ?, 'MALE', '1985-05-15', ?, 'Operations', '0771234567', ?, CURDATE(), 'ACTIVE', 1)`,
-        [userData.staffNumber, `${userData.username} Full`, userData.NIC, userData.role, userData.email]
+      const staffId = await generateCustomId('staff', pool);
+      await pool.query(
+        `INSERT INTO staff (staff_id, staff_number, full_name, NIC, gender, date_of_birth, designation, department, phone, email, date_joined, status, prison_id)
+         VALUES (?, ?, ?, ?, 'MALE', '1985-05-15', ?, 'Operations', '0771234567', ?, CURDATE(), 'ACTIVE', 'PRN001')`,
+        [staffId, userData.staffNumber, `${userData.username} Full`, userData.NIC, userData.role, userData.email]
       );
 
-      const [userRes] = await pool.query(
-        `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, two_factor_secret_encrypted, account_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, 'ACTIVE', NOW(), NOW())`,
-        [staffRes.insertId, userData.username, passwordHash, userData.role, encryptedSecret]
+      const userId = await generateCustomId('useraccount', pool);
+      await pool.query(
+        `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, two_factor_secret_encrypted, account_status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?, 'ACTIVE', NOW(), NOW())`,
+        [userId, staffId, userData.username, passwordHash, userData.role, encryptedSecret]
       );
 
       return {
-        staffId: staffRes.insertId,
-        userId: userRes.insertId,
+        staffId,
+        userId,
         rawSecret
       };
     }

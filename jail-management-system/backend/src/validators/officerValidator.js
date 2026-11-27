@@ -9,7 +9,7 @@ const registerPrisonerSchema = z.object({
   national_id: z.string().trim().max(50).optional().nullable(),
   date_of_birth: z.string().min(1, 'Date of birth is required'),
   gender: z.string().min(1, 'Gender is required'),
-  cell_id: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]).optional().nullable(),
+  cell_id: z.union([z.string().trim().min(1), z.number().int().positive()]).optional().nullable(),
   offence: z.string().trim().max(255).optional().nullable(),
   reason_for_detention: z.string().trim().max(255).optional().nullable(),
   admission_type: z.string().trim().max(50).optional().nullable(),
@@ -22,7 +22,7 @@ const registerPrisonerSchema = z.object({
 });
 
 const registerVisitorSchema = z.object({
-  inmate_id: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]),
+  inmate_id: z.union([z.string().trim().min(1), z.number().int().positive()]),
   visitor_name: z.string().trim().max(150).optional().nullable(),
   full_name: z.string().trim().max(150).optional().nullable(),
   identification_number: z.string().trim().min(1, 'Identification number is required').max(50),
@@ -37,7 +37,7 @@ const registerVisitorSchema = z.object({
 });
 
 const createIncidentSchema = z.object({
-  inmate_id: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]).optional().nullable(),
+  inmate_id: z.union([z.string().trim().min(1), z.number().int().positive()]).optional().nullable(),
   incident_type: z.string().trim().min(1, 'Incident type is required').max(100),
   severity: z.string().trim().min(1, 'Severity is required'),
   location: z.string().trim().min(1, 'Incident location is required').max(100),
@@ -48,8 +48,8 @@ const createIncidentSchema = z.object({
 });
 
 const requestTransferSchema = z.object({
-  inmate_id: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]),
-  to_prison_id: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]),
+  inmate_id: z.union([z.string().trim().min(1), z.number().int().positive()]),
+  to_prison_id: z.union([z.string().trim().min(1), z.number().int().positive()]),
   transfer_date: z.string().optional().nullable(),
   transfer_reason: z.string().trim().min(1, 'Transfer reason is required').max(500),
   priority: z.string().optional().nullable(),

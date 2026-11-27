@@ -53,7 +53,7 @@ export default function OfficerDashboard() {
   // 2. Institutional Overview
   const [overview, setOverview] = useState({
     institution: {
-      prison_id: 1,
+      prison_id: 'PRN001',
       prison_code: 'PRIS-WEL-01',
       prison_name: 'Welikada Maximum Security Prison',
       prison_type: 'Maximum Security',
@@ -149,7 +149,7 @@ export default function OfficerDashboard() {
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [newTransfer, setNewTransfer] = useState({
     inmate_id: '',
-    to_prison_id: 2,
+    to_prison_id: 'PRN002',
     transfer_reason: 'Court Appearance Production',
     priority: 'HIGH',
     remarks: 'Escort required with armed personnel'
@@ -1974,12 +1974,12 @@ export default function OfficerDashboard() {
                 <label className="block font-semibold text-[#12304A] mb-1">Destination Facility *</label>
                 <select
                   value={newTransfer.to_prison_id}
-                  onChange={(e) => setNewTransfer({ ...newTransfer, to_prison_id: parseInt(e.target.value, 10) })}
+                  onChange={(e) => setNewTransfer({ ...newTransfer, to_prison_id: e.target.value })}
                   className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
                 >
-                  <option value={2}>Colombo Central Remand Prison</option>
-                  <option value={3}>Bogambara Correctional Facility</option>
-                  <option value={4}>Mahara Central Prison</option>
+                  <option value="PRN002">Colombo Central Remand Prison</option>
+                  <option value="PRN003">Bogambara Correctional Facility</option>
+                  <option value="PRN004">Mahara Central Prison</option>
                 </select>
               </div>
 

@@ -2,7 +2,7 @@ const { z } = require('zod');
 const { ALL_ROLES, ACCOUNT_STATUS } = require('../config/security');
 
 const createUserAccountSchema = z.object({
-  staffId: z.number().int().positive('Staff ID is required'),
+  staffId: z.union([z.string().trim().min(1, 'Staff ID is required'), z.number().int().positive('Staff ID is required')]),
   username: z.string().min(3, 'Username must be at least 3 characters').max(50),
   role: z.enum(ALL_ROLES)
 });

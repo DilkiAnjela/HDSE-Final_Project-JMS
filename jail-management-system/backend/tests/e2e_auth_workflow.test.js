@@ -135,20 +135,21 @@ test('Comprehensive End-to-End Authentication Workflow Verification', async (t) 
   await pool.execute('DELETE FROM staff WHERE staff_number IN (?, ?)', [TEST_ADMIN_STAFF_NUM, TEST_OFFICER_STAFF_NUM]);
 
   // Create test admin staff record
-  const [staffRes] = await pool.execute(
-    `INSERT INTO staff (staff_number, full_name, NIC, date_of_birth, gender, designation, department, phone, email, date_joined, status)
-     VALUES (?, 'E2E Test Admin', ?, '1990-01-01', 'MALE', 'System Administrator', 'IT', '0700000000', 'e2e.admin@test.local', '2024-01-01', 'ACTIVE')`,
-    [TEST_ADMIN_STAFF_NUM, TEST_ADMIN_NIC]
+  const { generateCustomId } = require('../src/services/idGeneratorService');
+  testAdminStaffId = await generateCustomId('staff', pool);
+  await pool.execute(
+    `INSERT INTO staff (staff_id, staff_number, full_name, NIC, date_of_birth, gender, designation, department, phone, email, date_joined, status, prison_id)
+     VALUES (?, ?, 'E2E Test Admin', ?, '1990-01-01', 'MALE', 'System Administrator', 'IT', '0700000000', 'e2e.admin@test.local', '2024-01-01', 'ACTIVE', 'PRN001')`,
+    [testAdminStaffId, TEST_ADMIN_STAFF_NUM, TEST_ADMIN_NIC]
   );
-  testAdminStaffId = staffRes.insertId;
 
   // Create test admin useraccount in PENDING_MFA_SETUP state
-  const [userRes] = await pool.execute(
-    `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, two_factor_secret_encrypted, failed_login_attempts, locked_until, account_status, last_login, created_at, updated_at)
-     VALUES (?, ?, ?, 'SYSTEM_ADMIN', 0, NULL, 0, NULL, 'PENDING_MFA_SETUP', NULL, NOW(), NOW())`,
-    [testAdminStaffId, TEST_ADMIN_USERNAME, passwordHash]
+  testAdminUserId = await generateCustomId('useraccount', pool);
+  await pool.execute(
+    `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, two_factor_secret_encrypted, failed_login_attempts, locked_until, account_status, last_login, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'SYSTEM_ADMIN', 0, NULL, 0, NULL, 'PENDING_MFA_SETUP', NULL, NOW(), NOW())`,
+    [testAdminUserId, testAdminStaffId, TEST_ADMIN_USERNAME, passwordHash]
   );
-  testAdminUserId = userRes.insertId;
 
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
@@ -275,12 +276,13 @@ test('Comprehensive End-to-End Authentication Workflow Verification', async (t) 
     await pool.execute('DELETE FROM useraccount WHERE username = ?', [TEST_OFFICER_USERNAME]);
     await pool.execute('DELETE FROM staff WHERE staff_number = ?', [TEST_OFFICER_STAFF_NUM]);
 
-    const [staffInsertRes] = await pool.execute(
-      `INSERT INTO staff (staff_number, full_name, NIC, date_of_birth, gender, designation, department, phone, email, date_joined, status)
-       VALUES (?, 'E2E Test Officer', '199512345678', '1995-06-20', 'MALE', 'Prison Officer', 'Security', '0712345678', 'officer.test@jail.gov.lk', '2024-01-01', 'ACTIVE')`,
-      [TEST_OFFICER_STAFF_NUM]
+    const { generateCustomId } = require('../src/services/idGeneratorService');
+    staffId = await generateCustomId('staff', pool);
+    await pool.execute(
+      `INSERT INTO staff (staff_id, staff_number, full_name, NIC, date_of_birth, gender, designation, department, phone, email, date_joined, status, prison_id)
+       VALUES (?, ?, 'E2E Test Officer', '199512345678', '1995-06-20', 'MALE', 'Prison Officer', 'Security', '0712345678', 'officer.test@jail.gov.lk', '2024-01-01', 'ACTIVE', 'PRN001')`,
+      [staffId, TEST_OFFICER_STAFF_NUM]
     );
-    staffId = staffInsertRes.insertId;
 
     // Admin creates account for staff member (client is currently authenticated from step 5)
     const createAccRes = await client.post('/api/useraccounts', {

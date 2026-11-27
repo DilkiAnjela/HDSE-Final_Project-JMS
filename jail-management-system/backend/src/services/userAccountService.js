@@ -33,18 +33,16 @@ async function createAccountForExistingStaff({ staffId, username, role, adminUse
     throw error;
   }
 
-  // 4. Generate unique user_code and insert useraccount with PENDING_ACTIVATION
-  const userCode = await generateNextCode('USER_ACCOUNT');
-  const [userRes] = await pool.execute(
+  // 4. Generate unique user_id and insert useraccount with PENDING_ACTIVATION
+  const userId = await generateNextCode('USER_ACCOUNT');
+  await pool.execute(
     `INSERT INTO useraccount (
-      user_code, staff_id, username, password_hash, role,
+      user_id, user_code, staff_id, username, password_hash, role,
       two_factor_enabled, two_factor_secret_encrypted,
       failed_login_attempts, locked_until, account_status, created_at
-    ) VALUES (?, ?, ?, NULL, ?, 0, NULL, 0, NULL, 'PENDING_ACTIVATION', NOW())`,
-    [userCode, staffId, username.trim(), role]
+    ) VALUES (?, ?, ?, ?, NULL, ?, 0, NULL, 0, NULL, 'PENDING_ACTIVATION', NOW())`,
+    [userId, userId, staffId, username.trim(), role]
   );
-
-  const userId = userRes.insertId;
 
   // 5. Send activation email if staff email exists
   let emailResult = null;

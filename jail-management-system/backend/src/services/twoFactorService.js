@@ -3,6 +3,7 @@ const QRCode = require('qrcode');
 const { encryptSecret, decryptSecret, hashToken } = require('../utils/cryptoUtils');
 const { generateRecoveryCodes } = require('../utils/tokenUtils');
 const pool = require('../config/database');
+const { generateNextCode } = require('./idGeneratorService');
 
 /**
  * Generates a unique TOTP secret and QR code for Google Authenticator setup
@@ -106,10 +107,11 @@ async function createMfaRecoveryCodes(userId) {
 
   // Insert newly generated codes
   for (const code of rawCodes) {
+    const codeId = await generateNextCode('MFA_RECOVERY');
     const codeHash = hashToken(code);
     await pool.execute(
-      'INSERT INTO mfa_recovery_codes (user_id, code_hash, is_used, created_at) VALUES (?, ?, 0, NOW())',
-      [userId, codeHash]
+      'INSERT INTO mfa_recovery_codes (code_id, user_id, code_hash, is_used, created_at) VALUES (?, ?, ?, 0, NOW())',
+      [codeId, userId, codeHash]
     );
   }
 

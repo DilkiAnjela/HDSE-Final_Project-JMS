@@ -11,7 +11,7 @@ async function createAccount(req, res, next) {
     const userAgent = req.headers['user-agent'];
 
     const result = await userAccountService.createAccountForExistingStaff({
-      staffId: Number(staffId),
+      staffId: String(staffId).trim(),
       username,
       role,
       adminUser,

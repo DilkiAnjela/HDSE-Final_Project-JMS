@@ -1,6 +1,7 @@
 'use strict';
 const pool = require('../config/database');
 const { getTransporter, getMailFrom } = require('../config/mail');
+const { generateNextCode } = require('./idGeneratorService');
 require('dotenv').config();
 
 /**
@@ -24,14 +25,11 @@ async function sendEmail({ to, subject, html, text = '' }) {
 
     // Log the failed attempt to the outbox
     try {
-      const [insertRes] = await pool.execute(
-        `INSERT INTO email_outbox (recipient, subject, body_html, body_text, status, attempts, created_at)
-         VALUES (?, ?, ?, ?, 'FAILED', 0, NOW())`,
-        [to, subject, html, text]
-      );
+      const failId = await generateNextCode('EMAIL_OUTBOX');
       await pool.execute(
-        `UPDATE email_outbox SET error_message = ? WHERE id = ?`,
-        [cfgErr.slice(0, 500), insertRes.insertId]
+        `INSERT INTO email_outbox (id, recipient, subject, body_html, body_text, status, attempts, error_message, created_at)
+         VALUES (?, ?, ?, ?, ?, 'FAILED', 0, ?, NOW())`,
+        [failId, to, subject, html, text, cfgErr.slice(0, 500)]
       );
     } catch (dbErr) {
       console.warn('[EmailService] Could not log to email_outbox:', dbErr.message);
@@ -41,12 +39,12 @@ async function sendEmail({ to, subject, html, text = '' }) {
   }
 
   // Insert into email_outbox with SENDING status
-  const [insertRes] = await pool.execute(
-    `INSERT INTO email_outbox (recipient, subject, body_html, body_text, status, attempts, created_at)
-     VALUES (?, ?, ?, ?, 'SENDING', 0, NOW())`,
-    [to, subject, html, text]
+  const outboxId = await generateNextCode('EMAIL_OUTBOX');
+  await pool.execute(
+    `INSERT INTO email_outbox (id, recipient, subject, body_html, body_text, status, attempts, created_at)
+     VALUES (?, ?, ?, ?, ?, 'SENDING', 0, NOW())`,
+    [outboxId, to, subject, html, text]
   );
-  const outboxId = insertRes.insertId;
 
   // Attempt SMTP delivery
   try {

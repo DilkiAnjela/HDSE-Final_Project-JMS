@@ -309,7 +309,7 @@ async function getCaseById(caseId, authUser) {
  * Register New Legal Case
  */
 async function registerCase({ caseData, authUser, ipAddress, userAgent }) {
-  const prisonId = resolvePrisonId(authUser) || caseData.prison_id || 1;
+  const prisonId = resolvePrisonId(authUser) || caseData.prison_id || 'PRN001';
 
   // Verify inmate exists
   const [inmates] = await pool.query('SELECT inmate_id FROM inmate WHERE inmate_id = ?', [caseData.inmate_id]);
@@ -319,15 +319,17 @@ async function registerCase({ caseData, authUser, ipAddress, userAgent }) {
     throw error;
   }
 
-  const [result] = await pool.execute(
+  const newCaseId = await generateNextCode('COURT_CASE');
+  await pool.execute(
     `INSERT INTO courtcase (
-      inmate_id, prison_id, assigned_legal_officer_id, case_number, court_name,
+      case_id, inmate_id, prison_id, assigned_legal_officer_id, case_number, court_name,
       court_location, case_type, case_category, prosecuting_agency, offence,
       case_description, filing_date, next_hearing_date, legal_status,
       bail_status, bail_amount, case_status, priority, sentence_details,
       sentence_start_date, sentence_end_date, remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      newCaseId,
       caseData.inmate_id,
       prisonId,
       authUser.staffId || null,
@@ -353,16 +355,17 @@ async function registerCase({ caseData, authUser, ipAddress, userAgent }) {
     ]
   );
 
-  const newCaseId = result.insertId;
-
   // If a next hearing date was supplied, automatically create the first hearing entry
   if (caseData.next_hearing_date) {
+    const firstHearingId = await generateNextCode('COURT_HEARING');
     await pool.execute(
       `INSERT INTO courthearing (
-        case_id, hearing_date, hearing_time, court_name, court_room,
+        hearing_id, hearing_code, case_id, hearing_date, hearing_time, court_name, court_room,
         hearing_type, hearing_status, escort_required, attendance_required, remarks
-      ) VALUES (?, ?, ?, ?, ?, ?, 'SCHEDULED', 1, 'PHYSICAL', ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED', 1, 'PHYSICAL', ?)`,
       [
+        firstHearingId,
+        firstHearingId,
         newCaseId,
         caseData.next_hearing_date,
         caseData.hearing_time || '09:30:00',
@@ -517,15 +520,16 @@ async function scheduleHearing({ hearingData, authUser, ipAddress, userAgent }) 
     throw error;
   }
 
-  const hearingCode = await generateNextCode('COURT_HEARING');
-  const [result] = await pool.execute(
+  const hearingId = await generateNextCode('COURT_HEARING');
+  await pool.execute(
     `INSERT INTO courthearing (
-      hearing_code, case_id, hearing_date, hearing_time, court_name, court_room,
+      hearing_id, hearing_code, case_id, hearing_date, hearing_time, court_name, court_room,
       judge_name, hearing_type, hearing_status, escort_required,
       attendance_required, outcome, next_hearing_date, remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      hearingCode,
+      hearingId,
+      hearingId,
       hearingData.case_id,
       hearingData.hearing_date,
       hearingData.hearing_time || '09:30:00',
@@ -553,10 +557,10 @@ async function scheduleHearing({ hearingData, authUser, ipAddress, userAgent }) 
     actionType: 'COURT_HEARING_SCHEDULED',
     ipAddress,
     userAgent,
-    details: { hearingId: result.insertId, caseId: hearingData.case_id, date: hearingData.hearing_date }
+    details: { hearingId, caseId: hearingData.case_id, date: hearingData.hearing_date }
   });
 
-  const [created] = await pool.query('SELECT * FROM courthearing WHERE hearing_id = ?', [result.insertId]);
+  const [created] = await pool.query('SELECT * FROM courthearing WHERE hearing_id = ?', [hearingId]);
   return created[0];
 }
 
@@ -698,7 +702,7 @@ async function listDocuments({ type = '', status = '', search = '', inmateId = n
  * Register / Upload Legal Document
  */
 async function registerDocument({ docData, file, authUser, ipAddress, userAgent }) {
-  const prisonId = resolvePrisonId(authUser) || docData.prison_id || 1;
+  const prisonId = resolvePrisonId(authUser) || docData.prison_id || 'PRN001';
   const docRef = docData.document_reference || `DOC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
   // Default file metadata if handled via modal simulation or file upload
@@ -708,13 +712,15 @@ async function registerDocument({ docData, file, authUser, ipAddress, userAgent 
   const fileSize = file ? file.size : (docData.file_size || 204800);
   const mimeType = file ? file.mimetype : (docData.mime_type || 'application/pdf');
 
-  const [result] = await pool.execute(
+  const documentId = await generateNextCode('LEGAL_DOCUMENT');
+  await pool.execute(
     `INSERT INTO legal_document (
-      document_reference, case_id, inmate_id, prison_id, document_type,
+      document_id, document_reference, case_id, inmate_id, prison_id, document_type,
       title, file_name, original_name, file_path, file_size,
       mime_type, verification_status, uploaded_by, remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      documentId,
       docRef,
       docData.case_id || null,
       docData.inmate_id,
@@ -727,7 +733,7 @@ async function registerDocument({ docData, file, authUser, ipAddress, userAgent 
       fileSize,
       mimeType,
       docData.verification_status || 'VERIFIED',
-      authUser.staffId || 1,
+      authUser.staffId || null,
       docData.remarks || null
     ]
   );
@@ -737,10 +743,10 @@ async function registerDocument({ docData, file, authUser, ipAddress, userAgent 
     actionType: 'LEGAL_DOCUMENT_UPLOADED',
     ipAddress,
     userAgent,
-    details: { documentId: result.insertId, documentRef: docRef, docType: docData.document_type }
+    details: { documentId, documentRef: docRef, docType: docData.document_type }
   });
 
-  const [created] = await pool.query('SELECT * FROM legal_document WHERE document_id = ?', [result.insertId]);
+  const [created] = await pool.query('SELECT * FROM legal_document WHERE document_id = ?', [documentId]);
   return created[0];
 }
 

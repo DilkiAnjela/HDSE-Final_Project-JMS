@@ -166,28 +166,30 @@ test('Prison Officer Module - End-to-End Workflow & Security Tests', async (t) =
   });
 
   await t.test('1. System Admin Provisions Prison Officer Account', async () => {
-    const [staffRes] = await pool.execute(
-      `INSERT INTO staff (staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
-       VALUES (?, 'Sergeant Sunil Rathnayake', ?, '1987-05-15', 'MALE', 'Prison Officer', 'Security & Custody', 1, '0771234567', ?, '2024-01-10', 'ACTIVE')`,
-      [TEST_OFFICER_STAFF_NUM, TEST_OFFICER_NIC, TEST_OFFICER_EMAIL]
+    const { generateCustomId } = require('../src/services/idGeneratorService');
+    officerStaffId = await generateCustomId('staff', pool);
+    await pool.execute(
+      `INSERT INTO staff (staff_id, staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
+       VALUES (?, ?, 'Sergeant Sunil Rathnayake', ?, '1987-05-15', 'MALE', 'Prison Officer', 'Security & Custody', 'PRN001', '0771234567', ?, '2024-01-10', 'ACTIVE')`,
+      [officerStaffId, TEST_OFFICER_STAFF_NUM, TEST_OFFICER_NIC, TEST_OFFICER_EMAIL]
     );
-    officerStaffId = staffRes.insertId;
 
-    const [userRes] = await pool.execute(
-      `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
-       VALUES (?, ?, NULL, 'PRISON_OFFICER', 0, 'PENDING_ACTIVATION', NOW(), NOW())`,
-      [officerStaffId, TEST_OFFICER_USERNAME]
+    officerUserId = await generateCustomId('useraccount', pool);
+    await pool.execute(
+      `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, 'PRISON_OFFICER', 0, 'PENDING_ACTIVATION', NOW(), NOW())`,
+      [officerUserId, officerStaffId, TEST_OFFICER_USERNAME]
     );
-    officerUserId = userRes.insertId;
 
     const { createSecureToken } = require('../src/utils/tokenUtils');
     const { rawToken, tokenHash } = createSecureToken();
     officerActivationToken = rawToken;
 
+    const actId = await generateCustomId('account_activation_tokens', pool);
     await pool.execute(
-      `INSERT INTO account_activation_tokens (user_id, token_hash, expires_at, is_used, created_at)
-       VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR), 0, NOW())`,
-      [officerUserId, tokenHash]
+      `INSERT INTO account_activation_tokens (token_id, user_id, token_hash, expires_at, is_used, created_at)
+       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR), 0, NOW())`,
+      [actId, officerUserId, tokenHash]
     );
 
     assert.ok(officerUserId, 'Officer account created');
@@ -291,7 +293,7 @@ test('Prison Officer Module - End-to-End Workflow & Security Tests', async (t) =
       gender: 'MALE',
       national_id: '199504128899',
       security_level: 'MEDIUM',
-      cell_id: 1,
+      cell_id: 'CEL001',
       admission_date: new Date().toISOString().slice(0, 10),
       reason_for_detention: 'Court Remand Order #8821'
     });
@@ -371,7 +373,7 @@ test('Prison Officer Module - End-to-End Workflow & Security Tests', async (t) =
   await t.test('14. POST & GET /api/officer/transfers manages inter-prison transfer requests', async () => {
     const postRes = await officerClient.post('/api/officer/transfers', {
       inmate_id: createdInmateId,
-      to_prison_id: 2,
+      to_prison_id: 'PRN002',
       transfer_reason: 'Medical treatment referral at specialized facility',
       remarks: 'Armed escort unit #4'
     });
@@ -417,20 +419,23 @@ test('Prison Officer Module - End-to-End Workflow & Security Tests', async (t) =
     assert.strictEqual(unauthRes.status, 401);
 
     // 17.2 Legal Officer trying to access Prison Officer route
+    const { generateCustomId } = require('../src/services/idGeneratorService');
     const legalPassHash = await argon2.hash('Legal@Test2026!', ARGON2_CONFIG);
-    const [legStaffRes] = await pool.execute(
-      `INSERT INTO staff (staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
-       VALUES (?, 'Legal RBAC Tester', ?, '1990-01-01', 'FEMALE', 'Legal Officer', 'Legal Affairs', 1, '0779998888', 'leg.rbac@jail.gov.lk', '2024-01-01', 'ACTIVE')`,
-      [TEST_LEGAL_STAFF_NUM, TEST_LEGAL_NIC]
+    const legStaffId = await generateCustomId('staff', pool);
+    await pool.execute(
+      `INSERT INTO staff (staff_id, staff_number, full_name, NIC, date_of_birth, gender, designation, department, prison_id, phone, email, date_joined, status)
+       VALUES (?, ?, 'Legal RBAC Tester', ?, '1990-01-01', 'FEMALE', 'Legal Officer', 'Legal Affairs', 'PRN001', '0779998888', 'leg.rbac@jail.gov.lk', '2024-01-01', 'ACTIVE')`,
+      [legStaffId, TEST_LEGAL_STAFF_NUM, TEST_LEGAL_NIC]
     );
 
     const { generateTotpSetup } = require('../src/services/twoFactorService');
     const { secret: dummySecret, encryptedSecret: encSecret } = await generateTotpSetup(TEST_LEGAL_USERNAME);
 
+    const legUserId = await generateCustomId('useraccount', pool);
     await pool.execute(
-      `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, two_factor_secret_encrypted, account_status, created_at, updated_at)
-       VALUES (?, ?, ?, 'LEGAL_OFFICER', 1, ?, 'ACTIVE', NOW(), NOW())`,
-      [legStaffRes.insertId, TEST_LEGAL_USERNAME, legalPassHash, encSecret]
+      `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, two_factor_secret_encrypted, account_status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'LEGAL_OFFICER', 1, ?, 'ACTIVE', NOW(), NOW())`,
+      [legUserId, legStaffId, TEST_LEGAL_USERNAME, legalPassHash, encSecret]
     );
 
     const logRes = await legalClient.post('/api/auth/login', {

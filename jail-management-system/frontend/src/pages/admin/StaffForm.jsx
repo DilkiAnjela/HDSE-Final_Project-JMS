@@ -27,7 +27,7 @@ export default function StaffForm() {
     gender: 'MALE',
     designation: DESIGNATION_OPTIONS[3] || 'Prison Officer',
     department: DEPARTMENT_OPTIONS[1] || 'Operations',
-    prison_id: 1,
+    prison_id: 'PRN001',
     phone: '',
     email: '',
     date_joined: new Date().toISOString().split('T')[0],
@@ -59,7 +59,7 @@ export default function StaffForm() {
             gender: s.gender,
             designation: s.designation,
             department: s.department,
-            prison_id: s.prison_id || 1,
+            prison_id: s.prison_id || 'PRN001',
             phone: s.phone || '',
             email: s.email || '',
             date_joined: s.date_joined ? s.date_joined.split('T')[0] : '',
@@ -133,7 +133,7 @@ export default function StaffForm() {
           gender: formData.gender,
           designation: formData.designation,
           department: formData.department,
-          prison_id: Number(formData.prison_id) || 1,
+          prison_id: formData.prison_id || 'PRN001',
           phone: formData.phone || null,
           email: formData.email || null,
           status: formData.status
@@ -149,7 +149,7 @@ export default function StaffForm() {
           gender: formData.gender,
           designation: formData.designation,
           department: formData.department,
-          prison_id: Number(formData.prison_id) || 1,
+          prison_id: formData.prison_id || 'PRN001',
           phone: formData.phone || null,
           email: formData.email || null,
           date_joined: formData.date_joined,
@@ -356,10 +356,10 @@ export default function StaffForm() {
                 onChange={handleChange}
                 className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8]"
               >
-                <option value={1}>Welikada Maximum Security Prison</option>
-                <option value={2}>Colombo Central Remand Prison</option>
-                <option value={3}>Bogambara High Security Prison</option>
-                <option value={4}>Mahara Prison Facility</option>
+                <option value="PRN001">Welikada Maximum Security Prison</option>
+                <option value="PRN002">Colombo Central Remand Prison</option>
+                <option value="PRN003">Bogambara High Security Prison</option>
+                <option value="PRN004">Mahara Prison Facility</option>
               </select>
             </div>
 

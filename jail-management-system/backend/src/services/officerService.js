@@ -7,12 +7,12 @@ const { generateNextCode } = require('./idGeneratorService');
  * If user is SYSTEM_ADMIN or has no prison assigned, defaults to primary prison (1).
  */
 async function resolveOfficerPrisonId(staffId) {
-  if (!staffId) return 1;
+  if (!staffId) return 'PRN001';
   const [rows] = await pool.query(
     'SELECT prison_id FROM staff WHERE staff_id = ?',
     [staffId]
   );
-  return (rows[0] && rows[0].prison_id) ? rows[0].prison_id : 1;
+  return (rows[0] && rows[0].prison_id) ? rows[0].prison_id : 'PRN001';
 }
 
 /**
@@ -371,18 +371,20 @@ async function registerPrisoner({ prisonerData, staffUser, ipAddress, userAgent 
   try {
     await connection.beginTransaction();
 
-    const inmateNumber = prisonerData.inmate_number || `INM-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const inmateId = await generateNextCode('INMATE', connection);
+    const inmateNumber = prisonerData.inmate_number || inmateId;
     const fullName = `${prisonerData.first_name} ${prisonerData.last_name}`.trim();
 
     // 1. Insert Inmate
-    const [inmateRes] = await connection.execute(
+    await connection.execute(
       `INSERT INTO inmate (
-        inmate_number, first_name, last_name, full_name, NIC, date_of_birth,
+        inmate_id, inmate_number, first_name, last_name, full_name, NIC, date_of_birth,
         gender, nationality, address, admission_date, legal_status, inmate_status,
         next_of_kin_name, next_of_kin_relationship, next_of_kin_phone, next_of_kin_status,
         prison_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), ?, 'ACTIVE', ?, ?, ?, 'ACTIVE', ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), ?, 'ACTIVE', ?, ?, ?, 'ACTIVE', ?)`,
       [
+        inmateId,
         inmateNumber,
         prisonerData.first_name.trim(),
         prisonerData.last_name.trim(),
@@ -400,26 +402,27 @@ async function registerPrisoner({ prisonerData, staffUser, ipAddress, userAgent 
       ]
     );
 
-    const inmateId = inmateRes.insertId;
-
     // 2. Cell Assignment if cell selected
     if (prisonerData.cell_id) {
+      const assignmentId = await generateNextCode('CELL_ASSIGNMENT', connection);
       await connection.execute(
         `INSERT INTO cell_assignment (
-          inmate_id, cell_id, assigned_date, assigned_by, status, remarks
-        ) VALUES (?, ?, CURDATE(), ?, 'ACTIVE', ?)`,
-        [inmateId, prisonerData.cell_id, staffUser.staffId, prisonerData.remarks || 'Standard committal']
+          assignment_id, inmate_id, cell_id, assigned_date, assigned_by, status, remarks
+        ) VALUES (?, ?, ?, CURDATE(), ?, 'ACTIVE', ?)`,
+        [assignmentId, inmateId, prisonerData.cell_id, staffUser.staffId, prisonerData.remarks || 'Standard committal']
       );
     }
 
     // 3. Admission Record
+    const admissionId = await generateNextCode('ADMISSION', connection);
     const admissionNumber = `ADM-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     await connection.execute(
       `INSERT INTO admission (
-        inmate_id, prison_id, admission_number, admission_date, admission_time,
+        admission_id, inmate_id, prison_id, admission_number, admission_date, admission_time,
         admission_type, legal_status, committing_authority, court_name, case_number, remarks
-      ) VALUES (?, ?, ?, CURDATE(), CURTIME(), ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, CURDATE(), CURTIME(), ?, ?, ?, ?, ?, ?)`,
       [
+        admissionId,
         inmateId,
         prisonId,
         admissionNumber,
@@ -550,13 +553,15 @@ async function registerVisitor({ visitData, staffUser, ipAddress, userAgent }) {
     if (existing.length > 0) {
       visitorId = existing[0].visitor_id;
     } else {
-      const visitorNumber = `VIS-${Math.floor(100 + Math.random() * 900)}`;
-      const [vRes] = await connection.execute(
+      visitorId = await generateNextCode('VISITOR', connection);
+      const visitorNumber = visitorId;
+      await connection.execute(
         `INSERT INTO visitor (
-          visitor_number, full_name, identification_type, identification_number,
+          visitor_id, visitor_number, full_name, identification_type, identification_number,
           address, phone, relationship_to_inmate, verification_status, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', 'ACTIVE')`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'VERIFIED', 'ACTIVE')`,
         [
+          visitorId,
           visitorNumber,
           visitData.full_name.trim(),
           visitData.identification_type || 'NIC',
@@ -566,17 +571,18 @@ async function registerVisitor({ visitData, staffUser, ipAddress, userAgent }) {
           visitData.relationship_to_inmate || 'Family Member'
         ]
       );
-      visitorId = vRes.insertId;
     }
 
     // Insert visit
+    const visitId = await generateNextCode('VISIT', connection);
     const passNumber = `PASS-${visitData.prison_code || 'WEL'}-${Math.floor(100 + Math.random() * 900)}`;
-    const [visitRes] = await connection.execute(
+    await connection.execute(
       `INSERT INTO visit (
-        visitor_id, inmate_id, visit_type, visit_date, visit_time,
+        visit_id, visitor_id, inmate_id, visit_type, visit_date, visit_time,
         booking_date, check_in_time, visitor_pass_number, prison_id
-      ) VALUES (?, ?, ?, CURDATE(), CURTIME(), NOW(), NOW(), ?, ?)`,
+      ) VALUES (?, ?, ?, ?, CURDATE(), CURTIME(), NOW(), NOW(), ?, ?)`,
       [
+        visitId,
         visitorId,
         visitData.inmate_id,
         visitData.visit_type || 'Family Visit',
@@ -601,7 +607,7 @@ async function registerVisitor({ visitData, staffUser, ipAddress, userAgent }) {
     });
 
     return {
-      visitId: visitRes.insertId,
+      visitId,
       visitorId,
       passNumber,
       visitorName: visitData.full_name
@@ -638,15 +644,16 @@ async function listIncidents(staffId) {
 
 async function createIncident({ incidentData, staffUser, ipAddress, userAgent }) {
   const prisonId = await resolveOfficerPrisonId(staffUser.staffId);
-  const incidentCode = await generateNextCode('INCIDENT');
+  const incidentId = await generateNextCode('INCIDENT');
 
-  const [res] = await pool.execute(
+  await pool.execute(
     `INSERT INTO incident (
-      incident_code, inmate_id, incident_type, incident_date, incident_time, location,
+      incident_id, incident_code, inmate_id, incident_type, incident_date, incident_time, location,
       description, severity, action_taken, incident_status, remarks, prison_id
-    ) VALUES (?, ?, ?, CURDATE(), CURTIME(), ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, CURDATE(), CURTIME(), ?, ?, ?, ?, ?, ?, ?)`,
     [
-      incidentCode,
+      incidentId,
+      incidentId,
       incidentData.inmate_id || null,
       incidentData.incident_type.trim(),
       incidentData.location.trim(),
@@ -658,8 +665,6 @@ async function createIncident({ incidentData, staffUser, ipAddress, userAgent })
       prisonId
     ]
   );
-
-  const incidentId = res.insertId;
 
   await logAuditEvent({
     userId: staffUser.userId,
@@ -708,14 +713,16 @@ async function listTransfers(staffId) {
 
 async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }) {
   const prisonId = await resolveOfficerPrisonId(staffUser.staffId);
+  const transferId = await generateNextCode('TRANSFER');
   const ref = `TRF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-  const [res] = await pool.execute(
+  await pool.execute(
     `INSERT INTO prison_transfer (
-      transfer_reference, inmate_id, from_prison_id, to_prison_id,
+      transfer_id, transfer_reference, inmate_id, from_prison_id, to_prison_id,
       request_date, scheduled_date, transfer_reason, requested_by, transfer_status, priority, remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`,
     [
+      transferId,
       ref,
       transferData.inmate_id,
       prisonId,
@@ -735,7 +742,7 @@ async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }
     ipAddress,
     userAgent,
     details: {
-      transferId: res.insertId,
+      transferId,
       reference: ref,
       inmateId: transferData.inmate_id,
       fromPrison: prisonId,
@@ -744,7 +751,7 @@ async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }
   });
 
   return {
-    transferId: res.insertId,
+    transferId,
     transferReference: ref,
     status: 'PENDING'
   };

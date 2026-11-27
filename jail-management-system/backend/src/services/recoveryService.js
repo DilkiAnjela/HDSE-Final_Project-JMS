@@ -7,6 +7,7 @@ const { generateResetPasswordEmail } = require('../templates/resetPasswordEmail'
 const { sendEmail } = require('./emailService');
 const { TOKEN_EXPIRY_MINUTES } = require('../config/security');
 const { hashPassword, verifyPassword, validatePasswordStrength } = require('./passwordService');
+const { generateNextCode } = require('./idGeneratorService');
 require('dotenv').config();
 
 const GENERIC_RESET_MESSAGE = "If an account exists with this email address, you will receive a password reset link shortly.";
@@ -54,10 +55,11 @@ async function initiatePasswordReset(identifier) {
   );
 
   // Insert hashed token with 15-minute expiry
+  const resetId = await generateNextCode('PASSWORD_RESET');
   await pool.execute(
-    `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, is_used, created_at)
-     VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE), 0, NOW())`,
-    [user.user_id, tokenHash, TOKEN_EXPIRY_MINUTES]
+    `INSERT INTO password_reset_tokens (reset_id, user_id, token_hash, expires_at, is_used, created_at)
+     VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE), 0, NOW())`,
+    [resetId, user.user_id, tokenHash, TOKEN_EXPIRY_MINUTES]
   );
 
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';

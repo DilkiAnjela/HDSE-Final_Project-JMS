@@ -131,11 +131,12 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
   let activateClient;
   let rehClient;
   let adminStaffId;
+  let adminUserId;
   let rehUserId;
   let rehStaffId;
   let activationRawToken;
   let totpSecret;
-  let testInmateId = 1;
+  let testInmateId = 'INM001';
 
   const cleanupTestData = async () => {
     try {
@@ -177,34 +178,36 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
     rehClient = new TestClient(baseUrl);
 
     // Create Admin staff & account
+    const { generateCustomId } = require('../src/services/idGeneratorService');
     const adminPasswordHash = await argon2.hash('AdminStrong#2026', ARGON2_CONFIG);
-    const [adminStaffRes] = await pool.query(
-      `INSERT INTO staff (staff_number, full_name, NIC, gender, date_of_birth, designation, department, phone, email, date_joined, status, prison_id)
-       VALUES (?, 'RehabAdmin Tester', ?, 'MALE', '1982-01-01', 'System Administrator', 'IT & Security', '0779998877', 'admin.reh.test@prisons.gov.lk', CURDATE(), 'ACTIVE', 1)`,
-      [TEST_ADMIN_STAFF_NUM, TEST_ADMIN_NIC]
-    );
-    adminStaffId = adminStaffRes.insertId;
-
+    adminStaffId = await generateCustomId('staff', pool);
     await pool.query(
-      `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
-       VALUES (?, ?, ?, 'SYSTEM_ADMIN', 0, 'ACTIVE', NOW(), NOW())`,
-      [adminStaffId, TEST_ADMIN_USERNAME, adminPasswordHash]
+      `INSERT INTO staff (staff_id, staff_number, full_name, NIC, gender, date_of_birth, designation, department, phone, email, date_joined, status, prison_id)
+       VALUES (?, ?, 'RehabAdmin Tester', ?, 'MALE', '1982-01-01', 'System Administrator', 'IT & Security', '0779998877', 'admin.reh.test@prisons.gov.lk', CURDATE(), 'ACTIVE', 'PRN001')`,
+      [adminStaffId, TEST_ADMIN_STAFF_NUM, TEST_ADMIN_NIC]
+    );
+
+    adminUserId = await generateCustomId('useraccount', pool);
+    await pool.query(
+      `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'SYSTEM_ADMIN', 0, 'ACTIVE', NOW(), NOW())`,
+      [adminUserId, adminStaffId, TEST_ADMIN_USERNAME, adminPasswordHash]
     );
 
     await t.test('1. System Admin Creates Rehabilitation Officer Account', async () => {
-      const [staffRes] = await pool.query(
-        `INSERT INTO staff (staff_number, full_name, NIC, gender, date_of_birth, designation, department, phone, email, date_joined, status, prison_id)
-         VALUES (?, 'Kamal Perera', ?, 'MALE', '1987-05-15', 'Rehabilitation Officer', 'Rehabilitation', '0771234567', ?, CURDATE(), 'ACTIVE', 1)`,
-        [TEST_REH_STAFF_NUM, TEST_REH_NIC, TEST_REH_EMAIL]
+      rehStaffId = await generateCustomId('staff', pool);
+      await pool.query(
+        `INSERT INTO staff (staff_id, staff_number, full_name, NIC, gender, date_of_birth, designation, department, phone, email, date_joined, status, prison_id)
+         VALUES (?, ?, 'Kamal Perera', ?, 'MALE', '1987-05-15', 'Rehabilitation Officer', 'Rehabilitation', '0771234567', ?, CURDATE(), 'ACTIVE', 'PRN001')`,
+        [rehStaffId, TEST_REH_STAFF_NUM, TEST_REH_NIC, TEST_REH_EMAIL]
       );
-      rehStaffId = staffRes.insertId;
 
-      const [userRes] = await pool.query(
-        `INSERT INTO useraccount (staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
-         VALUES (?, ?, NULL, 'REHABILITATION_OFFICER', 0, 'PENDING_ACTIVATION', NOW(), NOW())`,
-        [rehStaffId, TEST_REH_USERNAME]
+      rehUserId = await generateCustomId('useraccount', pool);
+      await pool.query(
+        `INSERT INTO useraccount (user_id, staff_id, username, password_hash, role, two_factor_enabled, account_status, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, 'REHABILITATION_OFFICER', 0, 'PENDING_ACTIVATION', NOW(), NOW())`,
+        [rehUserId, rehStaffId, TEST_REH_USERNAME]
       );
-      rehUserId = userRes.insertId;
 
       const [userRow] = await pool.query('SELECT * FROM useraccount WHERE user_id = ?', [rehUserId]);
       assert.strictEqual(userRow[0].account_status, 'PENDING_ACTIVATION');
@@ -217,10 +220,11 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       const { rawToken, tokenHash } = createSecureToken();
       activationRawToken = rawToken;
 
+      const actId = await generateCustomId('account_activation_tokens', pool);
       await pool.query(
-        `INSERT INTO account_activation_tokens (user_id, token_hash, expires_at, is_used, created_at)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR), 0, NOW())`,
-        [rehUserId, tokenHash]
+        `INSERT INTO account_activation_tokens (token_id, user_id, token_hash, expires_at, is_used, created_at)
+         VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR), 0, NOW())`,
+        [actId, rehUserId, tokenHash]
       );
 
       // Verify email template
@@ -443,6 +447,9 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       assert.strictEqual(readAllRes.data.success, true);
     });
 
+  } catch (err) {
+    console.error('REHAB SUITE ERROR:', err);
+    throw err;
   } finally {
     if (server) {
       await new Promise((resolve) => server.close(resolve));

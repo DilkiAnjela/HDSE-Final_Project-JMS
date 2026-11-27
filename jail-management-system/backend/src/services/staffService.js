@@ -1,6 +1,7 @@
 const pool = require('../config/database');
 const { logAuditEvent } = require('./auditService');
 const { issueActivationInvitation } = require('./activationService');
+const { generateNextCode } = require('./idGeneratorService');
 
 /**
  * Creates a staff record and optionally creates a linked login user account
@@ -19,12 +20,15 @@ async function createStaffWithOptionalAccount({
     await connection.beginTransaction();
 
     // 1. Insert into staff
-    const [staffRes] = await connection.execute(
+    const staffId = await generateNextCode('STAFF', connection);
+    const assignedPrisonId = staffData.prison_id || 'PRN001';
+    await connection.execute(
       `INSERT INTO staff (
-        staff_number, full_name, NIC, date_of_birth, gender,
+        staff_id, staff_number, full_name, NIC, date_of_birth, gender,
         designation, department, prison_id, phone, email, date_joined, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
+        staffId,
         staffData.staff_number.trim(),
         staffData.full_name.trim(),
         staffData.NIC.trim(),
@@ -32,7 +36,7 @@ async function createStaffWithOptionalAccount({
         staffData.gender,
         staffData.designation.trim(),
         staffData.department.trim(),
-        staffData.prison_id || 1,
+        assignedPrisonId,
         staffData.phone ? staffData.phone.trim() : null,
         staffData.email ? staffData.email.trim() : null,
         staffData.date_joined,
@@ -40,13 +44,11 @@ async function createStaffWithOptionalAccount({
       ]
     );
 
-    const staffId = staffRes.insertId;
-
     // Link in prisonstaff junction
     try {
       await connection.execute(
         'INSERT IGNORE INTO prisonstaff (prison_id, staff_id) VALUES (?, ?)',
-        [staffData.prison_id || 1, staffId]
+        [assignedPrisonId, staffId]
       );
     } catch (juncErr) {
       console.warn('[StaffService] prisonstaff junction notice:', juncErr.message);
@@ -56,20 +58,22 @@ async function createStaffWithOptionalAccount({
 
     // 2. Insert into useraccount if requested
     if (accountData && accountData.createAccount) {
-      const [userRes] = await connection.execute(
+      const userId = await generateNextCode('USER_ACCOUNT', connection);
+      await connection.execute(
         `INSERT INTO useraccount (
-          staff_id, username, password_hash, role,
+          user_id, user_code, staff_id, username, password_hash, role,
           two_factor_enabled, two_factor_secret_encrypted,
           failed_login_attempts, locked_until, account_status, created_at
-        ) VALUES (?, ?, NULL, ?, 0, NULL, 0, NULL, 'PENDING_ACTIVATION', NOW())`,
+        ) VALUES (?, ?, ?, ?, NULL, ?, 0, NULL, 0, NULL, 'PENDING_ACTIVATION', NOW())`,
         [
+          userId,
+          userId,
           staffId,
           accountData.username.trim(),
           accountData.role
         ]
       );
 
-      const userId = userRes.insertId;
       createdAccount = {
         userId,
         username: accountData.username.trim(),
