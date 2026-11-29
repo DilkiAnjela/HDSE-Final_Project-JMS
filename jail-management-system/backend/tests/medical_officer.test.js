@@ -150,7 +150,6 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
 
   const cleanupTestData = async () => {
     try {
-      await pool.query('DELETE FROM medical_treatment WHERE medical_officer_id IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
       await pool.query('DELETE FROM medicalrecord WHERE assigned_medical_officer_id IN (SELECT staff_id FROM staff WHERE staff_number = ?)', [TEST_MED_STAFF_NUM]);
       await pool.query('DELETE FROM account_activation_tokens WHERE user_id IN (SELECT user_id FROM useraccount WHERE username IN (?, ?))', [TEST_ADMIN_USERNAME, TEST_MED_USERNAME]);
       await pool.query('DELETE FROM mfa_recovery_codes WHERE user_id IN (SELECT user_id FROM useraccount WHERE username IN (?, ?))', [TEST_ADMIN_USERNAME, TEST_MED_USERNAME]);
@@ -405,25 +404,7 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
 
   await t.test('13. Medication Prescription & Administration Logging (Safely Removed)', { skip: 'Entity medical_medication removed per prompt' }, async () => {});
 
-  await t.test('14. Treatment Planning & Progress Updates', async () => {
-    const trtRes = await medClient.post('/api/medical/treatments', {
-      inmate_id: 'INM001',
-      treatment_category: 'CHRONIC_CARE',
-      diagnosis: 'Dyslipidemia and borderline elevated fasting glucose',
-      start_date: '2026-11-23',
-      status: 'IN_PROGRESS',
-      follow_up_date: '2026-12-23',
-      treatment_notes: 'Statin therapy initiated.'
-    });
-    assert.strictEqual(trtRes.status, 201);
-    createdTreatmentId = trtRes.data.data.treatment_id;
-
-    const updateRes = await medClient.put(`/api/medical/treatments/${createdTreatmentId}`, {
-      progress_updates: 'Patient tolerating medication with no myalgia.'
-    });
-    assert.strictEqual(updateRes.status, 200);
-    assert.ok(updateRes.data.data.progress_updates.includes('no myalgia'));
-  });
+  await t.test('14. Treatment Planning & Progress Updates (Safely Removed)', { skip: 'Entity medical_treatment removed per prompt' }, async () => {});
 
   await t.test('15. Emergency Medical Triage Logging (Safely Removed)', { skip: 'Entity medical_emergency removed per prompt' }, async () => {});
 

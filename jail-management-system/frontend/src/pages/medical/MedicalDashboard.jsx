@@ -33,7 +33,6 @@ export default function MedicalDashboard() {
     requiringAttention: 0,
     appointmentsToday: 0,
     pendingAssessments: 0,
-    activeTreatments: 0,
     pendingMedications: 0,
     emergencyCases: 0,
     pendingReferrals: 0
@@ -79,11 +78,6 @@ export default function MedicalDashboard() {
   const [medicationStatusFilter, setMedicationStatusFilter] = useState('');
   const [selectedMedication, setSelectedMedication] = useState(null);
 
-  // 9. Treatments State
-  const [treatments, setTreatments] = useState([]);
-  const [treatmentSearch, setTreatmentSearch] = useState('');
-  const [treatmentStatusFilter, setTreatmentStatusFilter] = useState('');
-  const [selectedTreatment, setSelectedTreatment] = useState(null);
 
   // 10. Emergencies State
   const [emergencies, setEmergencies] = useState([]);
@@ -108,7 +102,7 @@ export default function MedicalDashboard() {
   const [unreadNotifsCount, setUnreadNotifsCount] = useState(0);
 
   // Modals visibility
-  const [modalType, setModalType] = useState(null); // 'NEW_RECORD', 'EDIT_RECORD', 'NEW_ASSESSMENT', 'NEW_APPOINTMENT', 'UPDATE_APPOINTMENT', 'NEW_MEDICATION', 'UPDATE_MEDICATION', 'NEW_TREATMENT', 'UPDATE_TREATMENT', 'NEW_EMERGENCY', 'UPDATE_EMERGENCY', 'NEW_REFERRAL', 'UPDATE_REFERRAL'
+  const [modalType, setModalType] = useState(null); // 'NEW_RECORD', 'EDIT_RECORD', 'NEW_ASSESSMENT', 'NEW_APPOINTMENT', 'UPDATE_APPOINTMENT', 'NEW_MEDICATION', 'UPDATE_MEDICATION', 'NEW_EMERGENCY', 'UPDATE_EMERGENCY', 'NEW_REFERRAL', 'UPDATE_REFERRAL'
 
   // Modal Form States
   const [recordForm, setRecordForm] = useState({
@@ -120,7 +114,6 @@ export default function MedicalDashboard() {
     current_medications: '',
     diagnosis: '',
     checkup_details: '',
-    treatment_details: '',
     medical_notes: '',
     status: 'ACTIVE',
     last_checkup_date: new Date().toISOString().split('T')[0],
@@ -173,25 +166,6 @@ export default function MedicalDashboard() {
     administration_log: ''
   });
 
-  const [treatmentForm, setTreatmentForm] = useState({
-    inmate_id: '',
-    treatment_category: 'GENERAL',
-    diagnosis: '',
-    start_date: new Date().toISOString().split('T')[0],
-    end_date: '',
-    status: 'IN_PROGRESS',
-    follow_up_date: '',
-    treatment_notes: '',
-    progress_updates: ''
-  });
-
-  const [updateTreatmentForm, setUpdateTreatmentForm] = useState({
-    status: 'IN_PROGRESS',
-    end_date: '',
-    follow_up_date: '',
-    treatment_notes: '',
-    progress_updates: ''
-  });
 
   const [emergencyForm, setEmergencyForm] = useState({
     inmate_id: '',
@@ -295,12 +269,7 @@ export default function MedicalDashboard() {
           status: medicationStatusFilter
         });
         setMedications(res.data?.data || []);
-      } else if (activeTab === 'treatments') {
-        const res = await medicalApi.getTreatments({
-          search: treatmentSearch,
-          status: treatmentStatusFilter
-        });
-        setTreatments(res.data?.data || []);
+
       } else if (activeTab === 'emergencies') {
         const res = await medicalApi.getEmergencies({
           status: emergencyStatusFilter,
@@ -323,7 +292,7 @@ export default function MedicalDashboard() {
   }, [
     activeTab, recordSearch, recordStatusFilter, assessmentSearch,
     appointmentSearch, appointmentStatusFilter, medicationSearch, medicationStatusFilter,
-    treatmentSearch, treatmentStatusFilter, emergencyStatusFilter, emergencyPriorityFilter,
+    emergencyStatusFilter, emergencyPriorityFilter,
     referralStatusFilter
   ]);
 
@@ -492,32 +461,6 @@ export default function MedicalDashboard() {
       if (activeTab === 'medications') loadTabData();
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to update medication.');
-    }
-  };
-
-  const handleCreateTreatment = async (e) => {
-    e.preventDefault();
-    try {
-      await medicalApi.createTreatment(treatmentForm);
-      setSuccess('Treatment plan recorded successfully.');
-      setModalType(null);
-      loadDashboardData();
-      if (activeTab === 'treatments') loadTabData();
-    } catch (err) {
-      setError(err.response?.data?.message || 'Failed to create treatment record.');
-    }
-  };
-
-  const handleUpdateTreatment = async (e) => {
-    e.preventDefault();
-    try {
-      await medicalApi.updateTreatment(selectedTreatment.treatment_id, updateTreatmentForm);
-      setSuccess('Treatment progress updated successfully.');
-      setModalType(null);
-      loadDashboardData();
-      if (activeTab === 'treatments') loadTabData();
-    } catch (err) {
-      setError(err.response?.data?.message || 'Failed to update treatment.');
     }
   };
 
@@ -726,22 +669,6 @@ export default function MedicalDashboard() {
             </div>
           </div>
 
-          {/* 5. Active Treatment Cases */}
-          <div
-            onClick={() => switchTab('treatments')}
-            className="cursor-pointer bg-white p-4 rounded-xl border border-slate-200 shadow-sm hover:shadow-md hover:border-[#6FB8C8] transition group"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Treatments</span>
-              <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center group-hover:bg-[#12304A] group-hover:text-white transition">
-                <HeartPulse size={18} />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline gap-2">
-              <span className="text-2xl font-bold text-[#12304A]">{stats.activeTreatments}</span>
-              <span className="text-xs text-slate-500">Ongoing regimens</span>
-            </div>
-          </div>
 
           {/* 6. Medication Requests or Reviews Pending */}
           <div
@@ -868,26 +795,6 @@ export default function MedicalDashboard() {
               <span className="text-[11px] font-semibold leading-tight">Schedule Consult</span>
             </button>
 
-            <button
-              onClick={() => {
-                setTreatmentForm({
-                  inmate_id: inmatesList[0]?.inmate_id || '',
-                  treatment_category: 'GENERAL',
-                  diagnosis: '',
-                  start_date: new Date().toISOString().split('T')[0],
-                  end_date: '',
-                  status: 'IN_PROGRESS',
-                  follow_up_date: '',
-                  treatment_notes: '',
-                  progress_updates: ''
-                });
-                setModalType('NEW_TREATMENT');
-              }}
-              className="flex flex-col items-center justify-center p-2.5 text-center bg-slate-50 hover:bg-[#12304A] text-slate-700 hover:text-white rounded-xl border border-slate-200 transition group"
-            >
-              <HeartPulse size={18} className="text-[#12304A] group-hover:text-[#6FB8C8] mb-1" />
-              <span className="text-[11px] font-semibold leading-tight">Record Treatment</span>
-            </button>
 
             <button
               onClick={() => {
@@ -965,7 +872,6 @@ export default function MedicalDashboard() {
             { id: 'overview', label: 'Operations Overview', icon: Activity },
             { id: 'records', label: 'Prisoner Medical Records', icon: Users },
               { id: 'history', label: 'Medical History', icon: History },
-                { id: 'treatments', label: 'Treatment Records', icon: HeartPulse },
                 { id: 'reports', label: 'Medical Reports', icon: BarChart3 },
             ].map(tab => {
             const Icon = tab.icon;
@@ -1511,24 +1417,6 @@ export default function MedicalDashboard() {
                     </div>
                   ))}
 
-                  {/* Treatments */}
-                  {historyData.treatments?.map(tr => (
-                    <div key={`tr-${tr.treatment_id}`} className="relative pl-6">
-                      <div className="absolute -left-2.5 top-1 w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center">
-                        <HeartPulse size={11} />
-                      </div>
-                      <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm text-xs">
-                        <div className="flex items-center justify-between font-semibold text-[#12304A]">
-                          <span>Treatment: {tr.treatment_category} ({tr.treatment_reference})</span>
-                          <span className="text-slate-400 text-[11px]">{tr.start_date}</span>
-                        </div>
-                        <p className="mt-1 text-slate-700 font-medium">Diagnosis: {tr.diagnosis}</p>
-                        {tr.treatment_notes && <p className="text-slate-500 mt-1">Notes: {tr.treatment_notes}</p>}
-                        {tr.progress_updates && <p className="text-slate-600 mt-1 italic">Progress: {tr.progress_updates}</p>}
-                        <div className="mt-2 text-[10px] text-slate-400">Status: {tr.status} | Dr. {tr.officer_name}</div>
-                      </div>
-                    </div>
-                  ))}
 
                   {/* Medications */}
                   {historyData.medications?.map(rx => (
@@ -1855,137 +1743,6 @@ export default function MedicalDashboard() {
           </div>
         )}
 
-        {/* =========================================================================
-            TAB 7: TREATMENT RECORDS
-           ========================================================================= */}
-        {activeTab === 'treatments' && (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-              <div>
-                <h3 className="font-bold text-lg text-[#12304A]">Clinical Treatment Regimens</h3>
-                <p className="text-xs text-slate-500">
-                  Track chronic care, injury management, infection control, and psychiatric follow-up programs.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder="Search treatment or diagnosis..."
-                    value={treatmentSearch}
-                    onChange={(e) => setTreatmentSearch(e.target.value)}
-                    className="pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 focus:outline-none focus:border-[#12304A] w-52"
-                  />
-                </div>
-
-                <select
-                  value={treatmentStatusFilter}
-                  onChange={(e) => setTreatmentStatusFilter(e.target.value)}
-                  className="py-1.5 px-3 text-xs rounded-lg border border-slate-200 focus:outline-none focus:border-[#12304A]"
-                >
-                  <option value="">All Statuses</option>
-                  <option value="IN_PROGRESS">IN_PROGRESS</option>
-                  <option value="COMPLETED">COMPLETED</option>
-                  <option value="SUSPENDED">SUSPENDED</option>
-                  <option value="REFERRED">REFERRED</option>
-                </select>
-
-                <button
-                  onClick={() => {
-                    setTreatmentForm({
-                      inmate_id: inmatesList[0]?.inmate_id || '',
-                      treatment_category: 'CHRONIC_CARE',
-                      diagnosis: '',
-                      start_date: new Date().toISOString().split('T')[0],
-                      end_date: '',
-                      status: 'IN_PROGRESS',
-                      follow_up_date: '',
-                      treatment_notes: '',
-                      progress_updates: ''
-                    });
-                    setModalType('NEW_TREATMENT');
-                  }}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#12304A] text-white rounded-lg hover:bg-[#12304A]/90 transition"
-                >
-                  <Plus size={15} />
-                  New Treatment Plan
-                </button>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200">
-                  <tr>
-                    <th className="p-3">Reference</th>
-                    <th className="p-3">Inmate Patient</th>
-                    <th className="p-3">Category</th>
-                    <th className="p-3">Diagnosis</th>
-                    <th className="p-3">Dates</th>
-                    <th className="p-3">Follow-up</th>
-                    <th className="p-3">Status</th>
-                    <th className="p-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {treatments.map(trt => (
-                    <tr key={trt.treatment_id} className="hover:bg-slate-50">
-                      <td className="p-3 font-mono font-medium text-[#12304A]">{trt.treatment_reference}</td>
-                      <td className="p-3">
-                        <div className="font-semibold text-slate-800">{trt.inmate_name}</div>
-                        <div className="text-[11px] text-slate-400 font-mono">{trt.inmate_number}</div>
-                      </td>
-                      <td className="p-3">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">
-                          {trt.treatment_category}
-                        </span>
-                      </td>
-                      <td className="p-3 font-medium text-slate-800 max-w-xs">{trt.diagnosis}</td>
-                      <td className="p-3 text-slate-600">{trt.start_date} to {trt.end_date || 'Present'}</td>
-                      <td className="p-3 text-slate-700 font-semibold">{trt.follow_up_date || 'N/A'}</td>
-                      <td className="p-3">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                          trt.status === 'IN_PROGRESS' ? 'bg-blue-100 text-blue-800' :
-                          trt.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' :
-                          'bg-slate-100 text-slate-700'
-                        }`}>
-                          {trt.status}
-                        </span>
-                      </td>
-                      <td className="p-3 text-right">
-                        <button
-                          onClick={() => {
-                            setSelectedTreatment(trt);
-                            setUpdateTreatmentForm({
-                              status: trt.status,
-                              end_date: trt.end_date || '',
-                              follow_up_date: trt.follow_up_date || '',
-                              treatment_notes: trt.treatment_notes || '',
-                              progress_updates: ''
-                            });
-                            setModalType('UPDATE_TREATMENT');
-                          }}
-                          className="px-2.5 py-1 text-[11px] font-medium bg-slate-100 hover:bg-[#12304A] hover:text-white rounded transition"
-                        >
-                          Update Progress
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {treatments.length === 0 && (
-                    <tr>
-                      <td colSpan={8} className="p-6 text-center text-slate-400">
-                        No treatment records found.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
 
         {/* =========================================================================
             TAB 8: EMERGENCY CASES
@@ -2258,7 +2015,6 @@ export default function MedicalDashboard() {
                 >
                   <option value="APPOINTMENTS">Appointments Report</option>
                   <option value="ASSESSMENTS">Assessments Report</option>
-                  <option value="TREATMENTS">Treatments Report</option>
                   <option value="EMERGENCIES">Emergencies Report</option>
                   <option value="REFERRALS">Referrals Report</option>
                   <option value="WORKLOAD">Clinical Workload Summary</option>
@@ -2322,7 +2078,7 @@ export default function MedicalDashboard() {
                         {reportData.data.map((item, idx) => (
                           <tr key={idx} className="hover:bg-slate-50">
                             <td className="p-3 font-mono font-medium text-[#12304A]">
-                              {item.appointment_reference || item.assessment_reference || item.treatment_reference || item.emergency_reference || item.referral_reference || `#${idx + 1}`}
+                              {item.appointment_reference || item.assessment_reference || item.emergency_reference || item.referral_reference || `#${idx + 1}`}
                             </td>
                             <td className="p-3 font-semibold text-slate-800">{item.inmate_name} ({item.inmate_number})</td>
                             <td className="p-3 text-slate-700">
@@ -2560,168 +2316,7 @@ export default function MedicalDashboard() {
           </div>
         )}
 
-        {/* 7. New Treatment Modal */}
-        {modalType === 'NEW_TREATMENT' && (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-                <h3 className="font-bold text-base text-[#12304A]">Formulate Clinical Treatment Plan</h3>
-                <button onClick={() => setModalType(null)}><X size={18} /></button>
-              </div>
 
-              <form onSubmit={handleCreateTreatment} className="mt-4 space-y-4 text-xs">
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Inmate Patient *</label>
-                  <select
-                    value={treatmentForm.inmate_id}
-                    onChange={(e) => setTreatmentForm({ ...treatmentForm, inmate_id: e.target.value })}
-                    required
-                    className="w-full p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#12304A]"
-                  >
-                    {inmatesList.map(inm => (
-                      <option key={inm.inmate_id} value={inm.inmate_id}>
-                        {inm.full_name} ({inm.inmate_number})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Treatment Category *</label>
-                    <select
-                      value={treatmentForm.treatment_category}
-                      onChange={(e) => setTreatmentForm({ ...treatmentForm, treatment_category: e.target.value })}
-                      className="w-full p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#12304A]"
-                    >
-                      <option value="CHRONIC_CARE">CHRONIC_CARE</option>
-                      <option value="INJURY_MANAGEMENT">INJURY_MANAGEMENT</option>
-                      <option value="INFECTION_CONTROL">INFECTION_CONTROL</option>
-                      <option value="POST_OPERATIVE">POST_OPERATIVE</option>
-                      <option value="PSYCHIATRIC">PSYCHIATRIC</option>
-                      <option value="GENERAL">GENERAL</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Follow-up Date</label>
-                    <input
-                      type="date"
-                      value={treatmentForm.follow_up_date}
-                      onChange={(e) => setTreatmentForm({ ...treatmentForm, follow_up_date: e.target.value })}
-                      className="w-full p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#12304A]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Primary Diagnosis *</label>
-                  <input
-                    type="text"
-                    value={treatmentForm.diagnosis}
-                    onChange={(e) => setTreatmentForm({ ...treatmentForm, diagnosis: e.target.value })}
-                    required
-                    placeholder="Diagnosis or condition being treated"
-                    className="w-full p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#12304A]"
-                  />
-                </div>
-
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Treatment Protocol & Directives</label>
-                  <textarea
-                    rows={3}
-                    value={treatmentForm.treatment_notes}
-                    onChange={(e) => setTreatmentForm({ ...treatmentForm, treatment_notes: e.target.value })}
-                    placeholder="Detailed medical regimen, therapy, monitoring requirements"
-                    className="w-full p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#12304A]"
-                  />
-                </div>
-
-                <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalType(null)}
-                    className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-lg bg-[#12304A] text-white hover:bg-[#12304A]/90 font-semibold"
-                  >
-                    Formulate Plan
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {/* 8. Update Treatment Modal */}
-        {modalType === 'UPDATE_TREATMENT' && selectedTreatment && (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-                <h3 className="font-bold text-base text-[#12304A]">
-                  Update Treatment ({selectedTreatment.treatment_reference})
-                </h3>
-                <button onClick={() => setModalType(null)}><X size={18} /></button>
-              </div>
-
-              <form onSubmit={handleUpdateTreatment} className="mt-4 space-y-4 text-xs">
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Status</label>
-                  <select
-                    value={updateTreatmentForm.status}
-                    onChange={(e) => setUpdateTreatmentForm({ ...updateTreatmentForm, status: e.target.value })}
-                    className="w-full p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#12304A]"
-                  >
-                    <option value="IN_PROGRESS">IN_PROGRESS</option>
-                    <option value="COMPLETED">COMPLETED</option>
-                    <option value="SUSPENDED">SUSPENDED</option>
-                    <option value="REFERRED">REFERRED</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Next Follow-up Date</label>
-                  <input
-                    type="date"
-                    value={updateTreatmentForm.follow_up_date}
-                    onChange={(e) => setUpdateTreatmentForm({ ...updateTreatmentForm, follow_up_date: e.target.value })}
-                    className="w-full p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#12304A]"
-                  />
-                </div>
-
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Log Progress Update</label>
-                  <textarea
-                    rows={3}
-                    value={updateTreatmentForm.progress_updates}
-                    onChange={(e) => setUpdateTreatmentForm({ ...updateTreatmentForm, progress_updates: e.target.value })}
-                    placeholder="Patient response, clinical improvement, or complications"
-                    className="w-full p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#12304A]"
-                  />
-                </div>
-
-                <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalType(null)}
-                    className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-lg bg-[#12304A] text-white hover:bg-[#12304A]/90 font-semibold"
-                  >
-                    Save Progress
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
 
       </div>
       </DashboardLayout>

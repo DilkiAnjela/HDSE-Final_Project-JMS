@@ -22,7 +22,6 @@ const ENTITY_CONFIG = {
   COURT_HEARING: { prefix: 'HGR', padding: 3, table: 'courthearing', pk: 'hearing_id' },
   LEGAL_DOCUMENT: { prefix: 'LDO', padding: 3, table: 'legal_document', pk: 'document_id' },
   MEDICAL_RECORD: { prefix: 'MED', padding: 3, table: 'medicalrecord', pk: 'medical_record_id' },
-  MEDICAL_TREATMENT: { prefix: 'MTR', padding: 3, table: 'medical_treatment', pk: 'treatment_id' },
   REHAB_PROGRAMME: { prefix: 'RBG', padding: 3, table: 'rehabilitationprogram', pk: 'program_id' },
   PROGRAMME_ENROLLMENT: { prefix: 'REN', padding: 3, table: 'programenrollment', pk: 'enrollment_id' },
   REPORT: { prefix: 'RPT', padding: 3, table: 'reports', pk: 'report_id' },

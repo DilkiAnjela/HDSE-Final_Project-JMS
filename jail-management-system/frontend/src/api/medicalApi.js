@@ -16,11 +16,6 @@ export const medicalApi = {
   // Medical History (Inmate Timeline)
   getInmateMedicalHistory: (inmateId) => axiosClient.get(`/medical/history/${inmateId}`),
 
-  // Treatments & Prescriptions (retained medical_treatment)
-  getTreatments: (params) => axiosClient.get('/medical/treatments', { params }),
-  createTreatment: (data) => axiosClient.post('/medical/treatments', data),
-  updateTreatment: (id, data) => axiosClient.put(`/medical/treatments/${id}`, data),
-
   // Reports
   getReports: (params) => axiosClient.get('/medical/reports', { params })
 };

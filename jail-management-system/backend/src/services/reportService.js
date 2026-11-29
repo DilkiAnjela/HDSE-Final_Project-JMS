@@ -50,9 +50,7 @@ const REPORT_CATALOG = {
   },
   MEDICAL_OFFICER: {
     label: 'Medical Reports',
-    types: [
-      { value: 'TREATMENT_LOG', label: 'Treatment Log', category: 'Treatments' }
-    ]
+    types: []
   },
   REHABILITATION_OFFICER: {
     label: 'Rehabilitation Reports',
@@ -510,25 +508,13 @@ const dataEngines = {
     };
   },
 
-  async TREATMENT_LOG({ prisonId, startDate, endDate }) {
-    const start = startDate || '2026-01-01';
-    const end = endDate || new Date().toISOString().split('T')[0];
-    const [rows] = await pool.query(
-      `SELECT t.treatment_id, t.treatment_type, t.diagnosis, t.start_date, t.end_date, t.status,
-              i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-              s.full_name AS officer_name
-       FROM medical_treatment t
-       JOIN inmate i ON t.inmate_id = i.inmate_id
-       JOIN staff s ON t.medical_officer_id = s.staff_id
-       WHERE t.prison_id = ? AND t.start_date BETWEEN ? AND ?
-       ORDER BY t.start_date DESC`, [prisonId, start, end]
-    );
+  async TREATMENT_LOG() {
     return {
-      title: 'Treatment Log Report',
-      columns: ['ID', 'Type', 'Diagnosis', 'Start', 'End', 'Status', 'Inmate No', 'Inmate Name', 'Officer'],
-      keys: ['treatment_id', 'treatment_type', 'diagnosis', 'start_date', 'end_date', 'status', 'inmate_number', 'inmate_name', 'officer_name'],
-      rows,
-      summary: { total: rows.length, inProgress: rows.filter(r => r.status === 'IN_PROGRESS').length, completed: rows.filter(r => r.status === 'COMPLETED').length }
+      title: 'Treatment Log Report (Removed)',
+      columns: [],
+      keys: [],
+      rows: [],
+      summary: { message: 'The Medical Treatment entity has been removed from the system.' }
     };
   },
 

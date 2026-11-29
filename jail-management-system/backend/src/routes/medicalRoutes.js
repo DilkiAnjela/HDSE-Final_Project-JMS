@@ -41,11 +41,6 @@ router.get('/medications', validateQuery(paginationQuerySchema), medicalControll
 router.post('/medications', medicalController.prescribeMedication);
 router.put('/medications/:id', validateParams(idParamSchema), medicalController.updateMedicationStatus);
 
-// Treatments
-router.get('/treatments', validateQuery(paginationQuerySchema), medicalController.listTreatments);
-router.post('/treatments', medicalController.createTreatment);
-router.put('/treatments/:id', validateParams(idParamSchema), medicalController.updateTreatment);
-
 // Emergencies
 router.get('/emergencies', validateQuery(paginationQuerySchema), medicalController.listEmergencies);
 router.post('/emergencies', medicalController.createEmergency);

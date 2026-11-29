@@ -217,41 +217,6 @@ exports.updateMedicationStatus = async (req, res, next) => {
   }
 };
 
-// Treatments
-exports.listTreatments = async (req, res, next) => {
-  try {
-    const { prisonId } = await getStaffContext(req);
-    const { status, search, page, limit } = req.query;
-    const result = await medicalService.listTreatments({ prisonId, status, search, page, limit });
-    return res.json({ success: true, data: result.treatments, pagination: result.pagination });
-  } catch (err) {
-    next(err);
-  }
-};
-
-exports.createTreatment = async (req, res, next) => {
-  try {
-    const { staffId, prisonId } = await getStaffContext(req);
-    if (!req.body.inmate_id || !req.body.diagnosis) {
-      return res.status(400).json({ success: false, message: 'Inmate ID and diagnosis are required.' });
-    }
-    const treatment = await medicalService.createTreatment(req.body, staffId, prisonId);
-    return res.status(201).json({ success: true, message: 'Treatment record created successfully.', data: treatment });
-  } catch (err) {
-    next(err);
-  }
-};
-
-exports.updateTreatment = async (req, res, next) => {
-  try {
-    const { staffId, prisonId } = await getStaffContext(req);
-    const treatment = await medicalService.updateTreatment(req.params.id, req.body, staffId, prisonId);
-    return res.json({ success: true, message: 'Treatment record updated successfully.', data: treatment });
-  } catch (err) {
-    next(err);
-  }
-};
-
 // Emergencies
 exports.listEmergencies = async (req, res, next) => {
   try {

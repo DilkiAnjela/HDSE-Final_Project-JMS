@@ -50,7 +50,6 @@ const medicalOfficerLinks = [
   { to: '/medical/dashboard', icon: LayoutDashboard, label: 'Dashboard', exact: true },
   { to: '/medical/dashboard?tab=records', icon: Users, label: 'Prisoner Medical Records' },
   { to: '/medical/dashboard?tab=history', icon: History, label: 'Medical History' },
-  { to: '/medical/dashboard?tab=treatments', icon: HeartPulse, label: 'Treatment Records' },
   { to: '/reports', icon: BarChart3, label: 'Medical Reports' },
   { to: '/profile', icon: User, label: 'My Profile' },
   { to: '/security-settings', icon: Shield, label: 'Security Settings' },

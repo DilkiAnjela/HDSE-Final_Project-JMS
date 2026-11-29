@@ -55,19 +55,15 @@ async function getMedicalStatistics(staffId) {
     [prisonId]
   );
 
-  // Active Treatment Cases
-  const [treatRows] = await pool.query(
-    `SELECT COUNT(*) AS count FROM medical_treatment 
-     WHERE prison_id = ? AND status = 'IN_PROGRESS'`,
-    [prisonId]
-  );
+  // 3. Active Treatment Cases — removed (medical_treatment table dropped)
+  // activeTreatments is now always 0
 
   return {
     totalMedicalRecords: Number(recRows[0].count) || 0,
     requiringAttention: Number(attnRows[0].count) || 0,
     appointmentsToday: 0,
     pendingAssessments: 0,
-    activeTreatments: Number(treatRows[0].count) || 0,
+    activeTreatments: 0,
     pendingMedications: 0,
     emergencyCases: 0,
     pendingReferrals: 0
@@ -345,19 +341,10 @@ async function getInmateMedicalHistory(inmateId, prisonId) {
     throw new Error('Inmate not found or not in authorized prison facility.');
   }
 
-  // Treatments (retained clinical record)
-  const [treatments] = await pool.query(
-    `SELECT t.*, s.full_name AS officer_name, s.designation 
-     FROM medical_treatment t
-     JOIN staff s ON t.medical_officer_id = s.staff_id
-     WHERE t.inmate_id = ? ORDER BY t.start_date DESC`,
-    [inmateId]
-  );
-
   return {
     inmate: master[0],
     assessments: [],
-    treatments,
+    treatments: [],
     medications: [],
     appointments: [],
     emergencies: [],
@@ -402,158 +389,6 @@ async function updateMedicationStatus() {
 }
 
 /**
- * Lists treatment records
- */
-async function listTreatments({ prisonId, status = '', search = '', page = 1, limit = 15 }) {
-  let whereClauses = ['t.prison_id = ?'];
-  let params = [prisonId];
-
-  if (status && status.trim()) {
-    whereClauses.push('t.status = ?');
-    params.push(status.trim());
-  }
-
-  if (search && search.trim()) {
-    whereClauses.push('(i.inmate_number LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ? OR t.treatment_reference LIKE ? OR t.diagnosis LIKE ?)');
-    const term = `%${search.trim()}%`;
-    params.push(term, term, term, term, term);
-  }
-
-  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-
-  const [cntRows] = await pool.query(
-    `SELECT COUNT(*) AS total 
-     FROM medical_treatment t
-     JOIN inmate i ON t.inmate_id = i.inmate_id
-     ${whereSql}`,
-    params
-  );
-  const total = cntRows[0].total;
-
-  const offset = (Number(page) - 1) * Number(limit);
-  const [rows] = await pool.query(
-    `SELECT 
-      t.*,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      s.full_name AS officer_name, s.designation AS officer_designation
-    FROM medical_treatment t
-    JOIN inmate i ON t.inmate_id = i.inmate_id
-    JOIN staff s ON t.medical_officer_id = s.staff_id
-    ${whereSql}
-    ORDER BY t.created_at DESC
-    LIMIT ? OFFSET ?`,
-    [...params, Number(limit), Number(offset)]
-  );
-
-  return {
-    treatments: rows,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
-    }
-  };
-}
-
-/**
- * Creates a treatment record
- */
-async function createTreatment(data, staffId, prisonId) {
-  const treatmentId = await generateNextCode('MEDICAL_TREATMENT');
-  const refSuffix = Math.floor(100 + Math.random() * 900);
-  const ref = `TRT-${new Date().getFullYear()}-${refSuffix}`;
-
-  await pool.query(
-    `INSERT INTO medical_treatment (
-      treatment_id, treatment_reference, inmate_id, prison_id, medical_officer_id,
-      treatment_category, diagnosis, start_date, end_date,
-      status, follow_up_date, treatment_notes, progress_updates
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      treatmentId,
-      ref,
-      data.inmate_id,
-      prisonId,
-      staffId,
-      data.treatment_category || 'GENERAL',
-      data.diagnosis,
-      data.start_date || new Date().toISOString().split('T')[0],
-      data.end_date || null,
-      data.status || 'IN_PROGRESS',
-      data.follow_up_date || null,
-      data.treatment_notes || null,
-      data.progress_updates || 'Initial clinical treatment plan formulated.'
-    ]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'CREATE_TREATMENT_PLAN',
-    resource: 'medical_treatment',
-    resourceId: treatmentId,
-    details: { treatmentReference: ref, inmateId: data.inmate_id }
-  });
-
-  const [rows] = await pool.query(
-    `SELECT t.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM medical_treatment t
-     JOIN inmate i ON t.inmate_id = i.inmate_id
-     WHERE t.treatment_id = ?`,
-    [treatmentId]
-  );
-
-  return rows[0];
-}
-
-/**
- * Updates a treatment record
- */
-async function updateTreatment(treatmentId, data, staffId, prisonId) {
-  const [existing] = await pool.query(
-    'SELECT * FROM medical_treatment WHERE treatment_id = ? AND prison_id = ?',
-    [treatmentId, prisonId]
-  );
-  if (!existing.length) {
-    throw new Error('Treatment record not found.');
-  }
-
-  await pool.query(
-    `UPDATE medical_treatment SET
-      status = COALESCE(?, status),
-      end_date = COALESCE(?, end_date),
-      follow_up_date = COALESCE(?, follow_up_date),
-      treatment_notes = COALESCE(?, treatment_notes),
-      progress_updates = CASE 
-        WHEN ? IS NOT NULL THEN CONCAT(COALESCE(progress_updates, ''), '\n', ?)
-        ELSE progress_updates
-      END
-     WHERE treatment_id = ? AND prison_id = ?`,
-    [data.status, data.end_date, data.follow_up_date, data.treatment_notes, data.progress_updates, data.progress_updates, treatmentId, prisonId]
-  );
-
-  await logAuditEvent({
-    userId: null,
-    staffId,
-    actionType: 'UPDATE_TREATMENT',
-    resource: 'medical_treatment',
-    resourceId: treatmentId,
-    details: { status: data.status }
-  });
-
-  const [rows] = await pool.query(
-    `SELECT t.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name
-     FROM medical_treatment t
-     JOIN inmate i ON t.inmate_id = i.inmate_id
-     WHERE t.treatment_id = ?`,
-    [treatmentId]
-  );
-
-  return rows[0];
-}
-
-/**
  * Emergencies (Deprecated & Safely Removed)
  */
 async function listEmergencies({ page = 1, limit = 15 } = {}) {
@@ -590,44 +425,25 @@ async function updateReferral() {
 }
 
 /**
- * Generates clinical reports (Focused on retained treatments and records)
+ * Generates clinical reports (medical records only)
  */
-async function getMedicalReports({ prisonId, reportType = 'TREATMENTS', startDate, endDate }) {
+async function getMedicalReports({ prisonId, reportType = 'RECORDS', startDate, endDate }) {
   const start = startDate || '2026-01-01';
   const end = endDate || new Date().toISOString().split('T')[0];
 
   let data = [];
   let summary = {};
 
-  if (reportType === 'TREATMENTS') {
-    const [rows] = await pool.query(
-      `SELECT t.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name, s.full_name AS officer_name
-       FROM medical_treatment t
-       JOIN inmate i ON t.inmate_id = i.inmate_id
-       JOIN staff s ON t.medical_officer_id = s.staff_id
-       WHERE t.prison_id = ? AND t.start_date BETWEEN ? AND ?
-       ORDER BY t.start_date DESC`,
-      [prisonId, start, end]
-    );
-    data = rows;
-    summary = {
-      totalTreatments: rows.length,
-      inProgress: rows.filter(r => r.status === 'IN_PROGRESS').length,
-      completed: rows.filter(r => r.status === 'COMPLETED').length
-    };
-  } else {
-    // General clinical summary using retained tables
-    const [treats] = await pool.query('SELECT COUNT(*) AS c FROM medical_treatment WHERE prison_id = ? AND start_date BETWEEN ? AND ?', [prisonId, start, end]);
-    const [records] = await pool.query('SELECT COUNT(*) AS c FROM medicalrecord WHERE prison_id = ?', [prisonId]);
-    summary = {
-      totalMedicalProfiles: records[0]?.c || 0,
-      treatmentsAdministered: treats[0]?.c || 0,
-      appointmentsConducted: 0,
-      assessmentsLogged: 0,
-      emergenciesResponded: 0,
-      referralsFacilitated: 0
-    };
-  }
+  // General clinical summary using retained tables
+  const [records] = await pool.query('SELECT COUNT(*) AS c FROM medicalrecord WHERE prison_id = ?', [prisonId]);
+  summary = {
+    totalMedicalProfiles: records[0]?.c || 0,
+    treatmentsAdministered: 0,
+    appointmentsConducted: 0,
+    assessmentsLogged: 0,
+    emergenciesResponded: 0,
+    referralsFacilitated: 0
+  };
 
   return {
     reportType,
@@ -670,9 +486,6 @@ module.exports = {
   listMedications,
   prescribeMedication,
   updateMedicationStatus,
-  listTreatments,
-  createTreatment,
-  updateTreatment,
   listEmergencies,
   createEmergency,
   updateEmergency,
