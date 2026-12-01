@@ -1,3 +1,4 @@
+const fs = require('fs');
 const officerService = require('../services/officerService');
 const pool = require('../config/database');
 
@@ -94,8 +95,15 @@ async function registerPrisoner(req, res, next) {
     const ipAddress = req.ip || req.socket.remoteAddress;
     const userAgent = req.headers['user-agent'];
 
+    // Construct photo relative path strictly from server-validated uploaded file
+    const photoPath = req.file ? `/uploads/inmates/${req.file.filename}` : null;
+    const prisonerData = {
+      ...req.body,
+      photo: photoPath
+    };
+
     const result = await officerService.registerPrisoner({
-      prisonerData: req.body,
+      prisonerData,
       staffUser: authUser,
       ipAddress,
       userAgent
@@ -107,6 +115,14 @@ async function registerPrisoner(req, res, next) {
       data: result
     });
   } catch (error) {
+    // If registration fails and a file was written to disk, clean it up safely
+    if (req.file && req.file.path) {
+      try {
+        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (unlinkErr) {
+        console.error('Failed to cleanup uploaded inmate photo after registration failure:', unlinkErr.message);
+      }
+    }
     next(error);
   }
 }
@@ -117,8 +133,69 @@ async function registerPrisoner(req, res, next) {
 async function getCells(req, res, next) {
   try {
     const authUser = req.session.authenticatedUser;
-    const cells = await officerService.listCells(authUser.staffId);
+    const cells = await officerService.listCells(authUser.staffId, req.query.prison_id);
     return res.status(200).json({ success: true, data: cells });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/cells/:id
+ */
+async function getCellById(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const cell = await officerService.getCellById(req.params.id, authUser.staffId);
+    if (!cell) {
+      return res.status(404).json({ success: false, error: 'Cell record not found.' });
+    }
+    return res.status(200).json({ success: true, data: cell });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * POST /api/officer/cells
+ */
+async function createCell(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const result = await officerService.createCell({
+      cellData: req.body,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(201).json({
+      success: true,
+      message: 'New cell registered successfully.',
+      data: result
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * PUT / PATCH /api/officer/cells/:id
+ */
+async function updateCell(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const result = await officerService.updateCell({
+      cellId: req.params.id,
+      cellData: req.body,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Cell details updated successfully.',
+      data: result
+    });
   } catch (error) {
     next(error);
   }
@@ -411,6 +488,9 @@ module.exports = {
   getPrisonerById,
   registerPrisoner,
   getCells,
+  getCellById,
+  createCell,
+  updateCell,
   getRollCall,
   saveRollCall,
   getVisitors,

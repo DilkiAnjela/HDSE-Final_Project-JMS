@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { staffApi } from '../../api/staffApi';
+import { prisonApi } from '../../api/prisonApi';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import {
@@ -43,6 +44,19 @@ export default function StaffForm() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
+  const [prisons, setPrisons] = useState([]);
+
+  useEffect(() => {
+    let ignore = false;
+    prisonApi.getAll({ status: 'ACTIVE', limit: 100 })
+      .then((res) => {
+        if (!ignore && res.data?.success && Array.isArray(res.data.data)) {
+          setPrisons(res.data.data);
+        }
+      })
+      .catch(() => {});
+    return () => { ignore = true; };
+  }, []);
 
   useEffect(() => {
     if (!isEditMode) return;
@@ -356,10 +370,20 @@ export default function StaffForm() {
                 onChange={handleChange}
                 className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8]"
               >
-                <option value="PRN001">Welikada Maximum Security Prison</option>
-                <option value="PRN002">Colombo Central Remand Prison</option>
-                <option value="PRN003">Bogambara High Security Prison</option>
-                <option value="PRN004">Mahara Prison Facility</option>
+                {prisons.length > 0 ? (
+                  prisons.map((p) => (
+                    <option key={p.prison_id} value={p.prison_id}>
+                      {p.prison_name} ({p.prison_code})
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option value="PRN001">Welikada Maximum Security Prison</option>
+                    <option value="PRN002">Colombo Central Remand Prison</option>
+                    <option value="PRN003">Bogambara Correctional Facility</option>
+                    <option value="PRN004">Mahara Central Prison</option>
+                  </>
+                )}
               </select>
             </div>
 

@@ -5,7 +5,7 @@ const loginSchema = z.object({
   username: z.string().min(1, 'Username or email is required').max(100),
   password: z.string().min(1, 'Password is required'),
   portalType: z.enum(['ADMIN', 'STAFF']).optional(),
-  designation: z.string().optional()
+  designation: z.string().nullable().optional()
 });
 
 const mfaVerifySchema = z.object({

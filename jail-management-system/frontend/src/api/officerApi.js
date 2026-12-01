@@ -9,10 +9,16 @@ export const officerApi = {
   // Prisoner Management
   getPrisoners: (params) => axiosClient.get('/officer/prisoners', { params }),
   getPrisonerById: (id) => axiosClient.get(`/officer/prisoners/${id}`),
-  registerPrisoner: (data) => axiosClient.post('/officer/prisoners', data),
+  registerPrisoner: (data) => {
+    const headers = data instanceof FormData ? { 'Content-Type': 'multipart/form-data' } : {};
+    return axiosClient.post('/officer/prisoners', data, { headers });
+  },
 
   // Cell & Capacity (retained cell_assignment)
-  getCells: () => axiosClient.get('/officer/cells'),
+  getCells: (params) => axiosClient.get('/officer/cells', { params }),
+  getCellById: (id) => axiosClient.get(`/officer/cells/${id}`),
+  createCell: (data) => axiosClient.post('/officer/cells', data),
+  updateCell: (id, data) => axiosClient.put(`/officer/cells/${id}`, data),
 
   // Visitor Management (retained visit)
   getVisitors: (params) => axiosClient.get('/officer/visitors', { params }),

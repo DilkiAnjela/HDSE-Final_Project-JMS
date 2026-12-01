@@ -16,6 +16,7 @@ import AdminDashboard from './pages/admin/AdminDashboard';
 import StaffList from './pages/admin/StaffList';
 import StaffForm from './pages/admin/StaffForm';
 import UserAccounts from './pages/admin/UserAccounts';
+import PrisonManagement from './pages/admin/PrisonManagement';
 
 // Common Authenticated Pages
 import Profile from './pages/Profile';
@@ -120,6 +121,14 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['SYSTEM_ADMIN']}>
             <UserAccounts />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/prisons"
+        element={
+          <ProtectedRoute allowedRoles={['SYSTEM_ADMIN']}>
+            <PrisonManagement />
           </ProtectedRoute>
         }
       />

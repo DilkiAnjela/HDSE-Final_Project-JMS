@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import { officerApi } from '../api/officerApi';
+import { prisonApi } from '../api/prisonApi';
 import {
   Users, Shield, AlertTriangle, UserCheck, Calendar,
   Building2, ArrowRightLeft, Clock, Search, Plus,
@@ -11,7 +12,7 @@ import {
   MapPin, Phone, Lock, Eye, Check, X, ShieldAlert,
   Award, BarChart3, Bell, UserPlus, ClipboardCheck,
   Printer, Download, Filter, ChevronLeft, ChevronRight,
-  User as UserIcon, Send, CheckSquare
+  User as UserIcon, Send, CheckSquare, Camera, Upload, Trash2, Pencil
 } from 'lucide-react';
 
 export default function OfficerDashboard() {
@@ -96,28 +97,45 @@ export default function OfficerDashboard() {
   const [reportData, setReportData] = useState(null);
   const [generatingReport, setGeneratingReport] = useState(false);
 
-  // Modals State
-  const [showAdmissionModal, setShowAdmissionModal] = useState(false);
-  const [admissionForm, setAdmissionForm] = useState({
+  const createInitialAdmissionForm = (defaultPrisonId = '') => ({
     first_name: '',
     last_name: '',
     NIC: '',
-    date_of_birth: '1995-01-01',
+    date_of_birth: '',
     gender: 'MALE',
     nationality: 'Sri Lankan',
+    address: '',
+    prison_id: defaultPrisonId,
     admission_date: new Date().toISOString().split('T')[0],
-    admission_time: '10:00:00',
-    admission_type: 'NEW_COURT_COMMITTAL',
+    admission_time: new Date().toTimeString().slice(0, 8),
+    admission_type: 'Court Committal',
     legal_status: 'REMAND',
-    court_name: 'Chief Magistrate Court Colombo',
-    case_number: 'MC-COL-2026-900',
+    committing_authority: '',
+    court_name: '',
+    case_number: '',
+    court_order_reference: '',
+    court_order_date: '',
     cell_id: '',
-    offense: 'Suspected Robbery',
+    offense: '',
     next_of_kin_name: '',
+    next_of_kin_relationship: '',
+    next_of_kin_NIC: '',
+    next_of_kin_address: '',
     next_of_kin_phone: '',
-    remarks: 'Admitted under judicial remand committal warrant'
+    remarks: ''
   });
+
+  // Modals State
+  const [showAdmissionModal, setShowAdmissionModal] = useState(false);
+  const [admissionForm, setAdmissionForm] = useState(() => createInitialAdmissionForm(''));
+  const [loadingAdmissionCells, setLoadingAdmissionCells] = useState(false);
+  const [admissionError, setAdmissionError] = useState('');
   const [submittingAdmission, setSubmittingAdmission] = useState(false);
+  const [photoFile, setPhotoFile] = useState(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState('');
+  const [photoError, setPhotoError] = useState('');
+  const [dossierPhotoFailed, setDossierPhotoFailed] = useState(false);
+  const photoInputRef = useRef(null);
 
   const [showIncidentModal, setShowIncidentModal] = useState(false);
   const [newIncident, setNewIncident] = useState({
@@ -156,12 +174,47 @@ export default function OfficerDashboard() {
   });
   const [submittingTransfer, setSubmittingTransfer] = useState(false);
 
+  const createInitialCellForm = (defaultPrisonId = '') => ({
+    prison_id: defaultPrisonId,
+    block: '',
+    floor: 1,
+    cell_number: '',
+    cell_type: 'General Standard',
+    capacity: 2,
+    security_level: 'MEDIUM',
+    status: 'AVAILABLE',
+    remarks: ''
+  });
+  const [showCellModal, setShowCellModal] = useState(false);
+  const [editingCellId, setEditingCellId] = useState(null);
+  const [cellForm, setCellForm] = useState(() => createInitialCellForm(''));
+  const [cellModalError, setCellModalError] = useState('');
+  const [submittingCell, setSubmittingCell] = useState(false);
+  const [loadingCellDetail, setLoadingCellDetail] = useState(false);
+
+  // Authorized Prison Facility Management State
+  const [managedPrison, setManagedPrison] = useState(null);
+  const [showPrisonModal, setShowPrisonModal] = useState(false);
+  const [prisonForm, setPrisonForm] = useState({
+    prison_code: '',
+    prison_name: '',
+    prison_type: 'Maximum Security',
+    address: '',
+    district: '',
+    contact_number: '',
+    capacity: 1,
+    status: 'ACTIVE'
+  });
+  const [prisonModalError, setPrisonModalError] = useState('');
+  const [submittingPrison, setSubmittingPrison] = useState(false);
+
   // Initial Data Fetching
   const fetchDashboardData = useCallback(async () => {
     try {
-      const [statsRes, overviewRes] = await Promise.all([
+      const [statsRes, overviewRes, cellsRes] = await Promise.all([
         officerApi.getStatistics().catch(() => ({ data: { success: false } })),
-        officerApi.getOverview().catch(() => ({ data: { success: false } }))
+        officerApi.getOverview().catch(() => ({ data: { success: false } })),
+        officerApi.getCells().catch(() => ({ data: { success: false } }))
       ]);
 
       if (statsRes.data?.success) {
@@ -169,6 +222,13 @@ export default function OfficerDashboard() {
       }
       if (overviewRes.data?.success) {
         setOverview(overviewRes.data.data);
+        const instPrisonId = overviewRes.data.data?.institution?.prison_id;
+        if (instPrisonId) {
+          setAdmissionForm(prev => (prev.prison_id ? prev : { ...prev, prison_id: instPrisonId }));
+        }
+      }
+      if (cellsRes.data?.success) {
+        setCells(cellsRes.data.data || []);
       }
     } catch (err) {
       setError(err.message || 'Failed to load live operational statistics');
@@ -193,6 +253,14 @@ export default function OfficerDashboard() {
       } else if (tab === 'cells') {
         const res = await officerApi.getCells();
         if (res.data?.success) setCells(res.data.data || []);
+
+      } else if (tab === 'prison') {
+        const listRes = await prisonApi.getAll();
+        if (listRes.data?.success && listRes.data.data?.length > 0) {
+          const authPrison = listRes.data.data[0];
+          const detailRes = await prisonApi.getById(authPrison.prison_id).catch(() => null);
+          setManagedPrison(detailRes?.data?.success ? detailRes.data.data : authPrison);
+        }
 
       } else if (tab === 'incidents') {
         const res = await officerApi.getIncidents();
@@ -247,6 +315,7 @@ export default function OfficerDashboard() {
   // Prisoner Dossier Modal Loader
   const handleOpenDossier = async (inmateId) => {
     setLoadingDossier(true);
+    setDossierPhotoFailed(false);
     try {
       const res = await officerApi.getPrisonerById(inmateId);
       if (res.data?.success) {
@@ -259,21 +328,105 @@ export default function OfficerDashboard() {
     }
   };
 
+  // Inmate Photo Selection & Validation
+  const handlePhotoChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    const allowedExtRegex = /\.(jpg|jpeg|png|webp)$/i;
+    const maxSizeBytes = 5 * 1024 * 1024; // 5 MB
+
+    if (!allowedTypes.includes(file.type) || !allowedExtRegex.test(file.name)) {
+      if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+      setPhotoFile(null);
+      setPhotoPreviewUrl('');
+      setPhotoError('Invalid image format. Only JPG, JPEG, PNG, and WebP files are allowed.');
+      if (photoInputRef.current) photoInputRef.current.value = '';
+      return;
+    }
+
+    if (file.size > maxSizeBytes) {
+      if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+      setPhotoFile(null);
+      setPhotoPreviewUrl('');
+      setPhotoError('Photo size exceeds the 5 MB maximum limit.');
+      if (photoInputRef.current) photoInputRef.current.value = '';
+      return;
+    }
+
+    if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+    setPhotoError('');
+    setPhotoFile(file);
+    setPhotoPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleRemovePhoto = () => {
+    if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+    setPhotoFile(null);
+    setPhotoPreviewUrl('');
+    setPhotoError('');
+    if (photoInputRef.current) photoInputRef.current.value = '';
+  };
+
+  const handleAdmissionPrisonChange = async (selectedPrisonId) => {
+    setAdmissionForm(prev => ({ ...prev, prison_id: selectedPrisonId, cell_id: '' }));
+    if (!selectedPrisonId) return;
+    setLoadingAdmissionCells(true);
+    try {
+      const res = await officerApi.getCells({ prison_id: selectedPrisonId });
+      if (res.data?.success) {
+        setCells(res.data.data || []);
+      }
+    } catch (err) {
+      setAdmissionError(err.message || 'Failed to load cells for selected prison.');
+    } finally {
+      setLoadingAdmissionCells(false);
+    }
+  };
+
+  const handleCloseAdmissionModal = () => {
+    handleRemovePhoto();
+    setAdmissionError('');
+    setShowAdmissionModal(false);
+  };
+
   // Submit Admission
   const handleSubmitAdmission = async (e) => {
     e.preventDefault();
+    if (photoError) return;
     setSubmittingAdmission(true);
     setError('');
+    setAdmissionError('');
     try {
-      const res = await officerApi.registerPrisoner(admissionForm);
+      const formData = new FormData();
+      const resolvedPrisonId = admissionForm.prison_id || overview.institution?.prison_id || '';
+      Object.entries({ ...admissionForm, prison_id: resolvedPrisonId }).forEach(([key, value]) => {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          formData.append(key, String(value).trim());
+        }
+      });
+      if (photoFile) {
+        formData.append('photo', photoFile);
+      }
+
+      const res = await officerApi.registerPrisoner(formData);
       if (res.data?.success) {
-        setSuccess(`Prisoner admitted successfully. Inmate Number: ${res.data.data?.inmate?.inmate_number || 'Generated'}`);
-        setShowAdmissionModal(false);
+        const resData = res.data.data || {};
+        setSuccess(
+          `Prisoner admitted successfully. Inmate Number: ${resData.inmateNumber || 'Generated'} · Admission Ref: ${resData.admissionNumber || 'Recorded'}`
+        );
+        setAdmissionForm(createInitialAdmissionForm(overview.institution?.prison_id || ''));
+        handleCloseAdmissionModal();
         fetchDashboardData();
-        if (activeTab === 'prisoners' || activeTab === 'records') fetchTabData('prisoners');
+        if (activeTab === 'prisoners' || activeTab === 'records' || activeTab === 'cells') {
+          fetchTabData(activeTab);
+        }
       }
     } catch (err) {
-      setError('Admission registration failed: ' + err.message);
+      const msg = err.message || 'Failed to register prisoner admission.';
+      setAdmissionError(msg);
+      setError('Admission registration failed: ' + msg);
     } finally {
       setSubmittingAdmission(false);
     }
@@ -336,6 +489,187 @@ export default function OfficerDashboard() {
       setError('Failed to submit transfer request: ' + err.message);
     } finally {
       setSubmittingTransfer(false);
+    }
+  };
+
+  // Cell Management Handlers (Add / Edit Cell)
+  const handleOpenAddCellModal = () => {
+    setEditingCellId(null);
+    setCellModalError('');
+    setCellForm(createInitialCellForm(overview.institution?.prison_id || ''));
+    setShowCellModal(true);
+  };
+
+  const handleOpenEditCellModal = async (cellRecord) => {
+    setEditingCellId(cellRecord.cell_id);
+    setCellModalError('');
+    setCellForm({
+      prison_id: cellRecord.prison_id || overview.institution?.prison_id || '',
+      block: cellRecord.block || '',
+      floor: cellRecord.floor ?? 1,
+      cell_number: cellRecord.cell_number || '',
+      cell_type: cellRecord.cell_type || 'General Standard',
+      capacity: cellRecord.capacity ?? 1,
+      security_level: cellRecord.security_level || 'MEDIUM',
+      status: cellRecord.status || 'AVAILABLE',
+      remarks: cellRecord.remarks || ''
+    });
+    setShowCellModal(true);
+    setLoadingCellDetail(true);
+    try {
+      const res = await officerApi.getCellById(cellRecord.cell_id);
+      if (res.data?.success && res.data.data) {
+        const c = res.data.data;
+        setCellForm({
+          prison_id: c.prison_id || overview.institution?.prison_id || '',
+          block: c.block || '',
+          floor: c.floor ?? 1,
+          cell_number: c.cell_number || '',
+          cell_type: c.cell_type || 'General Standard',
+          capacity: c.capacity ?? 1,
+          security_level: c.security_level || 'MEDIUM',
+          status: c.status || 'AVAILABLE',
+          remarks: c.remarks || ''
+        });
+      }
+    } catch (err) {
+      setCellModalError(err.message || 'Failed to load cell details.');
+    } finally {
+      setLoadingCellDetail(false);
+    }
+  };
+
+  const handleCloseCellModal = () => {
+    setShowCellModal(false);
+    setEditingCellId(null);
+    setCellModalError('');
+  };
+
+  const handleSubmitCell = async (e) => {
+    e.preventDefault();
+    setCellModalError('');
+    setError('');
+
+    const parsedFloor = Number(cellForm.floor);
+    const parsedCapacity = Number(cellForm.capacity);
+    if (!Number.isInteger(parsedFloor) || parsedFloor < 0) {
+      setCellModalError('Floor must be a valid non-negative whole number.');
+      return;
+    }
+    if (!Number.isInteger(parsedCapacity) || parsedCapacity < 1) {
+      setCellModalError('Capacity must be a positive whole number of at least 1.');
+      return;
+    }
+
+    setSubmittingCell(true);
+    try {
+      const payload = {
+        prison_id: cellForm.prison_id || overview.institution?.prison_id || undefined,
+        block: cellForm.block.trim(),
+        floor: parsedFloor,
+        cell_number: cellForm.cell_number.trim(),
+        cell_type: cellForm.cell_type.trim(),
+        capacity: parsedCapacity,
+        security_level: cellForm.security_level,
+        status: cellForm.status,
+        remarks: cellForm.remarks?.trim() || null
+      };
+
+      const res = editingCellId
+        ? await officerApi.updateCell(editingCellId, payload)
+        : await officerApi.createCell(payload);
+
+      if (res.data?.success) {
+        setSuccess(
+          editingCellId
+            ? `Cell ${payload.cell_number} (${editingCellId}) updated successfully.`
+            : `Cell ${payload.cell_number} (${res.data.data?.cell_id || 'Generated'}) saved to database.`
+        );
+        handleCloseCellModal();
+        await Promise.all([fetchDashboardData(), fetchTabData('cells')]);
+      }
+    } catch (err) {
+      const msg = err.message || 'Failed to save cell details.';
+      setCellModalError(msg);
+      setError('Cell management error: ' + msg);
+    } finally {
+      setSubmittingCell(false);
+    }
+  };
+
+  // Authorized Prison Facility Edit Handlers
+  const handleOpenEditPrisonModal = async () => {
+    const targetPrison = managedPrison || overview.institution;
+    if (!targetPrison?.prison_id) return;
+    setPrisonModalError('');
+    setPrisonForm({
+      prison_code: targetPrison.prison_code || '',
+      prison_name: targetPrison.prison_name || '',
+      prison_type: targetPrison.prison_type || 'Maximum Security',
+      address: targetPrison.address || '',
+      district: targetPrison.district || '',
+      contact_number: targetPrison.contact_number || '',
+      capacity: targetPrison.capacity ?? 1,
+      status: targetPrison.status || 'ACTIVE'
+    });
+    setShowPrisonModal(true);
+
+    try {
+      const res = await prisonApi.getById(targetPrison.prison_id);
+      if (res.data?.success && res.data.data) {
+        const p = res.data.data;
+        setManagedPrison(p);
+        setPrisonForm({
+          prison_code: p.prison_code || '',
+          prison_name: p.prison_name || '',
+          prison_type: p.prison_type || 'Maximum Security',
+          address: p.address || '',
+          district: p.district || '',
+          contact_number: p.contact_number || '',
+          capacity: p.capacity ?? 1,
+          status: p.status || 'ACTIVE'
+        });
+      }
+    } catch (err) {
+      setPrisonModalError(err.message || 'Failed to load facility details.');
+    }
+  };
+
+  const handleSubmitPrisonUpdate = async (e) => {
+    e.preventDefault();
+    const targetPrisonId = managedPrison?.prison_id || overview.institution?.prison_id;
+    if (!targetPrisonId) return;
+
+    setPrisonModalError('');
+    setError('');
+    const parsedCapacity = Number(prisonForm.capacity);
+    if (!Number.isInteger(parsedCapacity) || parsedCapacity < 1) {
+      setPrisonModalError('Maximum capacity must be a positive whole number of at least 1.');
+      return;
+    }
+
+    setSubmittingPrison(true);
+    try {
+      const res = await prisonApi.update(targetPrisonId, {
+        prison_code: prisonForm.prison_code,
+        prison_name: prisonForm.prison_name.trim(),
+        prison_type: prisonForm.prison_type.trim(),
+        address: prisonForm.address.trim(),
+        district: prisonForm.district.trim(),
+        contact_number: prisonForm.contact_number.trim() || null,
+        capacity: parsedCapacity,
+        status: prisonForm.status
+      });
+
+      if (res.data?.success) {
+        setSuccess(`Facility "${prisonForm.prison_name.trim()}" updated successfully.`);
+        setShowPrisonModal(false);
+        await Promise.all([fetchDashboardData(), fetchTabData('prison')]);
+      }
+    } catch (err) {
+      setPrisonModalError(err.message || 'Failed to update prison details.');
+    } finally {
+      setSubmittingPrison(false);
     }
   };
 
@@ -673,6 +1007,7 @@ export default function OfficerDashboard() {
         {[
           { key: 'overview', label: 'Operations Overview', icon: FileText },
           { key: 'prisoners', label: 'Prisoners Management', icon: Users },
+          { key: 'prison', label: 'Prison Management', icon: Shield },
           { key: 'cells', label: 'Cell & Accommodation', icon: Building2 },
           { key: 'incidents', label: 'Incidents & Discipline', icon: AlertTriangle },
           { key: 'transfers', label: 'Transfers Management', icon: ArrowRightLeft },
@@ -1055,10 +1390,123 @@ export default function OfficerDashboard() {
             </div>
           )}
 
+          {/* TAB: AUTHORIZED PRISON FACILITY MANAGEMENT */}
+          {activeTab === 'prison' && (
+            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+                <div>
+                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
+                    <Shield size={20} className="text-cyan-700" /> Authorized Prison Facility Information
+                  </h2>
+                  <p className="text-xs text-[#667085]">
+                    Assigned institutional details, occupancy metrics, and linked housing units for your authorized prison.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenEditPrisonModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold transition-colors"
+                >
+                  <Pencil size={14} /> Edit Facility Details
+                </button>
+              </div>
+
+              {(() => {
+                const p = managedPrison || overview.institution;
+                if (!p) {
+                  return <LoadingSpinner text="Loading authorized facility..." />;
+                }
+                return (
+                  <div className="space-y-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD]">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Prison Code &amp; ID</div>
+                        <div className="text-sm font-mono font-bold text-[#12304A] mt-1">{p.prison_code}</div>
+                        <div className="text-[11px] font-mono text-[#667085]">{p.prison_id}</div>
+                      </div>
+                      <div className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD]">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Prison Name &amp; Type</div>
+                        <div className="text-sm font-bold text-[#12304A] mt-1">{p.prison_name}</div>
+                        <div className="text-[11px] text-[#667085]">{p.prison_type}</div>
+                      </div>
+                      <div className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD]">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Active Occupancy</div>
+                        <div className="text-sm font-bold text-[#12304A] mt-1">
+                          {p.currentOccupancy ?? stats.totalPrisoners ?? 0} / {p.capacity ?? 0} Inmates
+                        </div>
+                        <div className="text-[11px] text-[#667085]">
+                          {p.availableCapacity ?? Math.max(0, (p.capacity || 0) - (p.currentOccupancy ?? stats.totalPrisoners ?? 0))} available capacity
+                        </div>
+                      </div>
+                      <div className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD]">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Operational Status</div>
+                        <div className="mt-1">
+                          <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                            p.status === 'ACTIVE'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : p.status === 'INACTIVE'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-red-50 text-red-700'
+                          }`}>
+                            {p.status || 'ACTIVE'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#667085] mt-1">{p.cellCount ?? cells.length} registered cells</div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9]/60 text-xs">
+                      <div>
+                        <span className="text-[#667085] font-semibold">District</span>
+                        <div className="font-bold text-[#12304A] mt-0.5">{p.district || '—'}</div>
+                      </div>
+                      <div>
+                        <span className="text-[#667085] font-semibold">Street Address</span>
+                        <div className="font-bold text-[#12304A] mt-0.5">{p.address || '—'}</div>
+                      </div>
+                      <div>
+                        <span className="text-[#667085] font-semibold">Contact Number</span>
+                        <div className="font-bold font-mono text-[#12304A] mt-0.5">{p.contact_number || 'Not recorded'}</div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#667085]">
+                          Linked Accommodation Cells ({(p.cells || cells).length})
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => switchTab('cells')}
+                          className="text-xs font-semibold text-[#1E5A7A] hover:underline"
+                        >
+                          Manage Cells &rarr;
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {(p.cells || cells).map((c) => (
+                          <div key={c.cell_id} className="p-3 rounded-xl border border-[#E2E8F0] bg-[#FAFCFD] text-xs">
+                            <div className="flex items-center justify-between font-bold text-[#12304A]">
+                              <span>{c.block} &middot; {c.cell_number}</span>
+                              <span className="text-[10px] font-mono text-[#667085]">{c.status}</span>
+                            </div>
+                            <div className="text-[11px] text-[#667085] mt-1">
+                              Floor {c.floor} &middot; {c.cell_type} &middot; {c.currentOccupants || 0}/{c.capacity} occupied
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
           {/* TAB: CELL & ACCOMMODATION (Section 4 A) */}
           {activeTab === 'cells' && (
             <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
                 <div>
                   <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
                     <Building2 size={20} className="text-cyan-700" /> Accommodation Units & Cell Capacity
@@ -1067,36 +1515,69 @@ export default function OfficerDashboard() {
                     Cell blocks and housing units inside {overview.institution?.prison_name}.
                   </p>
                 </div>
+                <button
+                  onClick={handleOpenAddCellModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold transition-colors"
+                >
+                  <Plus size={15} /> Add Cell
+                </button>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {cells.map((c) => {
                   const isFull = c.status === 'FULL';
+                  const isUnavailable = ['MAINTENANCE', 'UNAVAILABLE'].includes(c.status);
                   return (
-                    <div key={c.cell_id} className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:border-[#6FB8C8] transition-all">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-mono font-bold text-[#12304A] bg-white px-2 py-1 rounded border border-[#E2E8F0]">
-                          Block {c.block} &middot; Cell {c.cell_number}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          isFull ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'
-                        }`}>
-                          {c.status}
-                        </span>
+                    <div key={c.cell_id} className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:border-[#6FB8C8] transition-all flex flex-col justify-between">
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-xs font-mono font-bold text-[#12304A] bg-white px-2 py-1 rounded border border-[#E2E8F0]">
+                            {c.block} &middot; Fl {c.floor} &middot; {c.cell_number}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            isFull
+                              ? 'bg-red-50 text-red-700'
+                              : isUnavailable
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-emerald-50 text-emerald-700'
+                          }`}>
+                            {c.status}
+                          </span>
+                        </div>
+                        <div className="text-xs text-[#667085] space-y-1 mt-3">
+                          <div className="flex justify-between gap-2">
+                            <span>Prison:</span>
+                            <span className="font-semibold text-[#12304A] text-right truncate">{c.prison_name || c.prison_id}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Security Tier:</span>
+                            <span className="font-semibold text-[#12304A]">{c.security_level || 'MEDIUM'}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Unit Type:</span>
+                            <span className="font-semibold text-[#12304A]">{c.cell_type || 'General Standard'}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Occupancy / Capacity:</span>
+                            <span className="font-semibold text-[#12304A]">{c.currentOccupants || 0} / {c.capacity} Inmates</span>
+                          </div>
+                          {c.remarks && (
+                            <div className="pt-1 text-[11px] text-[#667085] truncate" title={c.remarks}>
+                              {c.remarks}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-xs text-[#667085] space-y-1 mt-3">
-                        <div className="flex justify-between">
-                          <span>Security Tier:</span>
-                          <span className="font-semibold text-[#12304A]">{c.security_level || 'MEDIUM'}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>Unit Type:</span>
-                          <span className="font-semibold text-[#12304A]">{c.cell_type || 'STANDARD'}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>Total Capacity:</span>
-                          <span className="font-semibold text-[#12304A]">{c.capacity} Inmates</span>
-                        </div>
+
+                      <div className="pt-3 mt-3 border-t border-[#E2E8F0] flex items-center justify-between">
+                        <span className="text-[10px] font-mono text-[#667085]">{c.cell_id}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditCellModal(c)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#12304A]/5 hover:bg-[#12304A] hover:text-white text-[#12304A] text-[11px] font-semibold transition-colors"
+                        >
+                          <Pencil size={12} /> Edit Cell
+                        </button>
                       </div>
                     </div>
                   );
@@ -1560,9 +2041,18 @@ export default function OfficerDashboard() {
           <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-4 mb-4">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#12304A] text-white flex items-center justify-center font-bold text-sm">
-                  {selectedPrisonerDossier.first_name?.[0]}{selectedPrisonerDossier.last_name?.[0]}
-                </div>
+                {selectedPrisonerDossier.photo && !dossierPhotoFailed ? (
+                  <img
+                    src={selectedPrisonerDossier.photo}
+                    alt={selectedPrisonerDossier.full_name}
+                    onError={() => setDossierPhotoFailed(true)}
+                    className="w-12 h-12 rounded-xl object-cover border border-[#D9E2E8] bg-[#F4F7F9] flex-shrink-0"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-xl bg-[#12304A] text-white flex items-center justify-center font-bold text-sm flex-shrink-0">
+                    {selectedPrisonerDossier.first_name?.[0]}{selectedPrisonerDossier.last_name?.[0]}
+                  </div>
+                )}
                 <div>
                   <h3 className="text-base font-bold text-[#12304A]">{selectedPrisonerDossier.full_name}</h3>
                   <div className="text-xs text-[#667085] font-mono">ID: {selectedPrisonerDossier.inmate_number} &middot; NIC: {selectedPrisonerDossier.NIC || 'None'}</div>
@@ -1610,117 +2100,435 @@ export default function OfficerDashboard() {
       {/* 7. MODAL: ADMISSION & REGISTRATION (Section 8) */}
       {showAdmissionModal && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
+          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
               <h3 className="text-base font-bold text-[#12304A] flex items-center gap-2">
                 <UserPlus size={18} className="text-[#1E5A7A]" /> Register New Inmate Admission
               </h3>
-              <button onClick={() => setShowAdmissionModal(false)} className="text-[#667085] hover:text-[#12304A]">
+              <button onClick={handleCloseAdmissionModal} className="text-[#667085] hover:text-[#12304A]">
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitAdmission} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">First Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={admissionForm.first_name}
-                    onChange={(e) => setAdmissionForm({ ...admissionForm, first_name: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                    placeholder="e.g. Ruwan"
-                  />
+            {admissionError && (
+              <div className="mb-3.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                <AlertCircle size={15} className="flex-shrink-0" />
+                <span>{admissionError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitAdmission} className="space-y-4 text-xs">
+              {/* Inmate Photo Upload (Optional) */}
+              <div className="p-3 rounded-xl border border-dashed border-[#D9E2E8] bg-[#F4F7F9]/70">
+                <div className="flex items-center justify-between mb-2">
+                  <label className="font-semibold text-[#12304A] flex items-center gap-1.5">
+                    <Camera size={14} className="text-[#6FB8C8]" />
+                    Inmate Photograph <span className="font-normal text-[#667085]">(Optional)</span>
+                  </label>
+                  <span className="text-[10px] text-[#667085]">JPG, JPEG, PNG, WebP &middot; Max 5 MB</span>
                 </div>
+
+                {photoPreviewUrl && photoFile ? (
+                  <div className="flex items-center gap-3 bg-white p-2.5 rounded-lg border border-[#D9E2E8]">
+                    <img
+                      src={photoPreviewUrl}
+                      alt="Selected inmate preview"
+                      className="w-14 h-14 rounded-lg object-cover border border-[#D9E2E8] flex-shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-[#12304A] truncate">{photoFile.name}</p>
+                      <p className="text-[11px] text-[#667085]">
+                        {(photoFile.size / 1024).toFixed(1)} KB &middot; Ready to upload
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRemovePhoto}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-red-600 hover:bg-red-50 border border-red-200 transition-colors flex-shrink-0"
+                    >
+                      <Trash2 size={13} />
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex items-center justify-between gap-3 bg-white px-3 py-2.5 rounded-lg border border-[#D9E2E8] hover:border-[#6FB8C8] cursor-pointer transition-colors">
+                    <div className="flex items-center gap-2.5 text-[#667085]">
+                      <div className="w-9 h-9 rounded-lg bg-[#12304A]/5 text-[#12304A] flex items-center justify-center flex-shrink-0">
+                        <Upload size={16} />
+                      </div>
+                      <div>
+                        <p className="font-semibold text-[#12304A]">Select inmate photo from computer</p>
+                        <p className="text-[11px] text-[#667085]">Clear front-facing identification photograph</p>
+                      </div>
+                    </div>
+                    <span className="px-3 py-1.5 rounded-lg bg-[#12304A] text-white font-semibold text-[11px] flex-shrink-0">
+                      Browse
+                    </span>
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                      onChange={handlePhotoChange}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+
+                {photoError && (
+                  <p className="mt-2 text-[11px] text-red-600 font-medium flex items-center gap-1">
+                    <AlertCircle size={13} className="flex-shrink-0" />
+                    <span>{photoError}</span>
+                  </p>
+                )}
+              </div>
+
+              {/* Section A: Inmate Profile (inmate table) */}
+              <div className="space-y-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#1E5A7A] border-b border-[#E2E8F0] pb-1">
+                  Inmate Profile Details
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">First Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={admissionForm.first_name}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, first_name: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                      placeholder="e.g. Ruwan"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Last Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={admissionForm.last_name}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, last_name: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                      placeholder="e.g. Gunasekera"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">NIC Number</label>
+                    <input
+                      type="text"
+                      maxLength={20}
+                      value={admissionForm.NIC}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, NIC: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
+                      placeholder="e.g. 199045612345"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Date of Birth *</label>
+                    <input
+                      type="date"
+                      required
+                      value={admissionForm.date_of_birth}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, date_of_birth: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Gender *</label>
+                    <select
+                      required
+                      value={admissionForm.gender}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, gender: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                    >
+                      <option value="MALE">Male</option>
+                      <option value="FEMALE">Female</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Nationality *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={50}
+                      value={admissionForm.nationality}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, nationality: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                      placeholder="e.g. Sri Lankan"
+                    />
+                  </div>
+                </div>
+
                 <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Last Name *</label>
+                  <label className="block font-semibold text-[#12304A] mb-1">Residential Address</label>
                   <input
                     type="text"
-                    required
-                    value={admissionForm.last_name}
-                    onChange={(e) => setAdmissionForm({ ...admissionForm, last_name: e.target.value })}
+                    maxLength={255}
+                    value={admissionForm.address}
+                    onChange={(e) => setAdmissionForm({ ...admissionForm, address: e.target.value })}
                     className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                    placeholder="e.g. Gunasekera"
+                    placeholder="e.g. No. 42, Galle Road, Colombo 06"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              {/* Section B: Next of Kin / Emergency Contact (inmate table) */}
+              <div className="space-y-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#1E5A7A] border-b border-[#E2E8F0] pb-1">
+                  Emergency Contact / Next of Kin
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Emergency Contact Name</label>
+                    <input
+                      type="text"
+                      maxLength={150}
+                      value={admissionForm.next_of_kin_name}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, next_of_kin_name: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                      placeholder="e.g. Kumari Gunasekera"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Relationship</label>
+                    <input
+                      type="text"
+                      maxLength={50}
+                      value={admissionForm.next_of_kin_relationship}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, next_of_kin_relationship: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                      placeholder="e.g. Spouse, Mother, Brother"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Emergency Contact Phone</label>
+                    <input
+                      type="text"
+                      maxLength={20}
+                      value={admissionForm.next_of_kin_phone}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, next_of_kin_phone: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                      placeholder="e.g. +94 77 123 4567"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Emergency Contact NIC</label>
+                    <input
+                      type="text"
+                      maxLength={20}
+                      value={admissionForm.next_of_kin_NIC}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, next_of_kin_NIC: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
+                      placeholder="e.g. 196845612345"
+                    />
+                  </div>
+                </div>
+
                 <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">NIC Number</label>
+                  <label className="block font-semibold text-[#12304A] mb-1">Emergency Contact Address</label>
                   <input
                     type="text"
-                    value={admissionForm.NIC}
-                    onChange={(e) => setAdmissionForm({ ...admissionForm, NIC: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
-                    placeholder="e.g. 199045612345"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Date of Birth *</label>
-                  <input
-                    type="date"
-                    required
-                    value={admissionForm.date_of_birth}
-                    onChange={(e) => setAdmissionForm({ ...admissionForm, date_of_birth: e.target.value })}
+                    maxLength={255}
+                    value={admissionForm.next_of_kin_address}
+                    onChange={(e) => setAdmissionForm({ ...admissionForm, next_of_kin_address: e.target.value })}
                     className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                    placeholder="Residential address of next of kin"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Classification *</label>
-                  <select
-                    value={admissionForm.legal_status}
-                    onChange={(e) => setAdmissionForm({ ...admissionForm, legal_status: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
-                  >
-                    <option value="REMAND">Remand Custody</option>
-                    <option value="CONVICTED">Convicted / Sentenced</option>
-                  </select>
+              {/* Section C: Admission Event & Placement (admission + cell_assignment tables) */}
+              <div className="space-y-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#1E5A7A] border-b border-[#E2E8F0] pb-1">
+                  Admission Event & Facility Placement
                 </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Receiving Prison *</label>
+                    <select
+                      required
+                      value={admissionForm.prison_id || overview.institution?.prison_id || ''}
+                      onChange={(e) => handleAdmissionPrisonChange(e.target.value)}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-[#F4F7F9] text-[#12304A] font-medium"
+                    >
+                      {(overview.authorizedPrisons?.length
+                        ? overview.authorizedPrisons
+                        : (overview.institution ? [overview.institution] : [])
+                      ).map((p) => (
+                        <option key={p.prison_id} value={p.prison_id}>
+                          {p.prison_name} ({p.prison_code || p.prison_id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Cell Assignment (Optional)</label>
+                    <select
+                      value={admissionForm.cell_id}
+                      disabled={loadingAdmissionCells}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, cell_id: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white disabled:opacity-60"
+                    >
+                      <option value="">
+                        {loadingAdmissionCells ? 'Loading available cells...' : '-- Unassigned / Pending Cell Allocation --'}
+                      </option>
+                      {cells
+                        .filter((c) => {
+                          const targetPrisonId = admissionForm.prison_id || overview.institution?.prison_id;
+                          return (
+                            (!targetPrisonId || c.prison_id === targetPrisonId) &&
+                            c.status === 'AVAILABLE' &&
+                            Number(c.currentOccupants || 0) < Number(c.capacity || 0)
+                          );
+                        })
+                        .map((c) => {
+                          const freeSpots = Math.max(0, Number(c.capacity) - Number(c.currentOccupants || 0));
+                          return (
+                            <option key={c.cell_id} value={c.cell_id}>
+                              {c.block} · Floor {c.floor} · {c.cell_number} ({c.cell_type} · {c.security_level} · {freeSpots}/{c.capacity} free)
+                            </option>
+                          );
+                        })}
+                    </select>
+                    {cells.filter((c) => c.status === 'AVAILABLE' && Number(c.currentOccupants || 0) < Number(c.capacity || 0)).length === 0 && (
+                      <p className="text-[10px] text-[#667085] mt-1">
+                        No cells with spare capacity available; inmate can still be admitted without a cell.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Admission Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={admissionForm.admission_date}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, admission_date: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Admission Type *</label>
+                    <select
+                      required
+                      value={admissionForm.admission_type}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, admission_type: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                    >
+                      <option value="Court Committal">Court Committal</option>
+                      <option value="Transfer-In">Transfer-In</option>
+                      <option value="Readmission">Readmission</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Classification *</label>
+                    <select
+                      value={admissionForm.legal_status}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, legal_status: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                    >
+                      <option value="REMAND">Remand Custody</option>
+                      <option value="CONVICTED">Convicted / Sentenced</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Committing Authority</label>
+                    <input
+                      type="text"
+                      maxLength={150}
+                      value={admissionForm.committing_authority}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, committing_authority: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                      placeholder="e.g. Colombo Chief Magistrate"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Committing Court</label>
+                    <input
+                      type="text"
+                      maxLength={150}
+                      value={admissionForm.court_name}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, court_name: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                      placeholder="e.g. High Court of Colombo"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Case Number</label>
+                    <input
+                      type="text"
+                      maxLength={50}
+                      value={admissionForm.case_number}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, case_number: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
+                      placeholder="e.g. MC-COL-2026-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Court Order / Warrant Ref</label>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={admissionForm.court_order_reference}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, court_order_reference: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
+                      placeholder="e.g. WARRANT-MC-2026-104"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#12304A] mb-1">Court Order Date</label>
+                    <input
+                      type="date"
+                      value={admissionForm.court_order_date}
+                      onChange={(e) => setAdmissionForm({ ...admissionForm, court_order_date: e.target.value })}
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                    />
+                  </div>
+                </div>
+
                 <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Committing Court</label>
+                  <label className="block font-semibold text-[#12304A] mb-1">Alleged Offense / Charge &amp; Sentence Details</label>
                   <input
                     type="text"
-                    value={admissionForm.court_name}
-                    onChange={(e) => setAdmissionForm({ ...admissionForm, court_name: e.target.value })}
+                    maxLength={1000}
+                    value={admissionForm.offense}
+                    onChange={(e) => setAdmissionForm({ ...admissionForm, offense: e.target.value })}
                     className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                    placeholder="e.g. High Court of Colombo"
+                    placeholder="e.g. Penal Code Sec 380 / Remanded pending trial"
                   />
                 </div>
-              </div>
 
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Alleged Offense / Charge</label>
-                <input
-                  type="text"
-                  value={admissionForm.offense}
-                  onChange={(e) => setAdmissionForm({ ...admissionForm, offense: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                  placeholder="e.g. Penal Code Sec 380"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Emergency Contact Name</label>
-                  <input
-                    type="text"
-                    value={admissionForm.next_of_kin_name}
-                    onChange={(e) => setAdmissionForm({ ...admissionForm, next_of_kin_name: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Emergency Contact Phone</label>
-                  <input
-                    type="text"
-                    value={admissionForm.next_of_kin_phone}
-                    onChange={(e) => setAdmissionForm({ ...admissionForm, next_of_kin_phone: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                  <label className="block font-semibold text-[#12304A] mb-1">Admission Remarks</label>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    value={admissionForm.remarks}
+                    onChange={(e) => setAdmissionForm({ ...admissionForm, remarks: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs resize-none"
+                    placeholder="Intake observations or security handling notes"
                   />
                 </div>
               </div>
@@ -1728,7 +2536,7 @@ export default function OfficerDashboard() {
               <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowAdmissionModal(false)}
+                  onClick={handleCloseAdmissionModal}
                   className="px-3 py-2 rounded-lg border border-[#D9E2E8] text-[#667085] hover:bg-slate-50 font-semibold"
                 >
                   Cancel
@@ -2022,6 +2830,338 @@ export default function OfficerDashboard() {
                   className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-bold disabled:opacity-50"
                 >
                   {submittingTransfer ? 'Submitting...' : 'Request Transfer'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 11. MODAL: ADD / EDIT CELL MANAGEMENT */}
+      {showCellModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
+              <h3 className="text-base font-bold text-[#12304A] flex items-center gap-2">
+                <Building2 size={18} className="text-[#1E5A7A]" />
+                {editingCellId ? `Edit Cell (${editingCellId})` : 'Add New Accommodation Cell'}
+              </h3>
+              <button onClick={handleCloseCellModal} className="text-[#667085] hover:text-[#12304A]">
+                <X size={20} />
+              </button>
+            </div>
+
+            {cellModalError && (
+              <div className="mb-3.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                <AlertCircle size={15} className="flex-shrink-0" />
+                <span>{cellModalError}</span>
+              </div>
+            )}
+
+            {loadingCellDetail && editingCellId && (
+              <p className="mb-3 text-xs text-[#667085]">Loading latest cell record...</p>
+            )}
+
+            <form onSubmit={handleSubmitCell} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-[#12304A] mb-1">Prison *</label>
+                <select
+                  required
+                  value={cellForm.prison_id || overview.institution?.prison_id || ''}
+                  onChange={(e) => setCellForm({ ...cellForm, prison_id: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-[#F4F7F9] text-[#12304A] font-medium"
+                >
+                  {(overview.authorizedPrisons?.length
+                    ? overview.authorizedPrisons
+                    : (overview.institution ? [overview.institution] : [])
+                  ).map((p) => (
+                    <option key={p.prison_id} value={p.prison_id}>
+                      {p.prison_name} ({p.prison_code || p.prison_id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Block *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={50}
+                    list="jms-cell-blocks"
+                    value={cellForm.block}
+                    onChange={(e) => setCellForm({ ...cellForm, block: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                    placeholder="e.g. Block A"
+                  />
+                  <datalist id="jms-cell-blocks">
+                    <option value="Block A" />
+                    <option value="Block B" />
+                    <option value="Block C" />
+                    <option value="Block D" />
+                  </datalist>
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Floor *</label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    max={100}
+                    value={cellForm.floor}
+                    onChange={(e) => setCellForm({ ...cellForm, floor: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Cell Number *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={20}
+                    value={cellForm.cell_number}
+                    onChange={(e) => setCellForm({ ...cellForm, cell_number: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
+                    placeholder="e.g. A-104"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Cell Type *</label>
+                  <select
+                    required
+                    value={cellForm.cell_type}
+                    onChange={(e) => setCellForm({ ...cellForm, cell_type: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                  >
+                    <option value="General Standard">General Standard</option>
+                    <option value="Maximum Security">Maximum Security</option>
+                    <option value="Remand Custody">Remand Custody</option>
+                    <option value="Isolation Unit">Isolation Unit</option>
+                    <option value="Infirmary Ward">Infirmary Ward</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Capacity *</label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={500}
+                    value={cellForm.capacity}
+                    onChange={(e) => setCellForm({ ...cellForm, capacity: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Security Level *</label>
+                  <select
+                    required
+                    value={cellForm.security_level}
+                    onChange={(e) => setCellForm({ ...cellForm, security_level: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                  >
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="HIGH">HIGH</option>
+                    <option value="MAXIMUM">MAXIMUM</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Status *</label>
+                  <select
+                    required
+                    value={cellForm.status}
+                    onChange={(e) => setCellForm({ ...cellForm, status: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                  >
+                    <option value="AVAILABLE">AVAILABLE</option>
+                    <option value="FULL">FULL</option>
+                    <option value="MAINTENANCE">MAINTENANCE</option>
+                    <option value="UNAVAILABLE">UNAVAILABLE</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#12304A] mb-1">Remarks</label>
+                <textarea
+                  rows={2}
+                  maxLength={1000}
+                  value={cellForm.remarks}
+                  onChange={(e) => setCellForm({ ...cellForm, remarks: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs resize-none"
+                  placeholder="Optional structural, observation, or maintenance notes"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleCloseCellModal}
+                  className="px-3 py-2 rounded-lg border border-[#D9E2E8] text-[#667085] hover:bg-slate-50 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingCell}
+                  className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-bold disabled:opacity-50"
+                >
+                  {submittingCell ? 'Saving...' : (editingCellId ? 'Save Cell Changes' : 'Add Cell')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 12. MODAL: EDIT AUTHORIZED PRISON FACILITY */}
+      {showPrisonModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
+              <h3 className="text-base font-bold text-[#12304A] flex items-center gap-2">
+                <Shield size={18} className="text-[#1E5A7A]" />
+                Edit Authorized Prison Facility
+              </h3>
+              <button onClick={() => setShowPrisonModal(false)} className="text-[#667085] hover:text-[#12304A]">
+                <X size={20} />
+              </button>
+            </div>
+
+            {prisonModalError && (
+              <div className="mb-3.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                <AlertCircle size={15} className="flex-shrink-0" />
+                <span>{prisonModalError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitPrisonUpdate} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Prison Code (Read-Only)</label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={prisonForm.prison_code}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono bg-[#F4F7F9] text-[#475569]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Prison Type *</label>
+                  <select
+                    required
+                    value={prisonForm.prison_type}
+                    onChange={(e) => setPrisonForm({ ...prisonForm, prison_type: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                  >
+                    <option value="Maximum Security">Maximum Security</option>
+                    <option value="Remand Prison">Remand Prison</option>
+                    <option value="Closed Prison">Closed Prison</option>
+                    <option value="General Medium Custody">General Medium Custody</option>
+                    <option value="Open Prison Camp">Open Prison Camp</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#12304A] mb-1">Prison Name *</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={150}
+                  value={prisonForm.prison_name}
+                  onChange={(e) => setPrisonForm({ ...prisonForm, prison_name: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">District *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={100}
+                    value={prisonForm.district}
+                    onChange={(e) => setPrisonForm({ ...prisonForm, district: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Contact Number</label>
+                  <input
+                    type="text"
+                    maxLength={20}
+                    value={prisonForm.contact_number}
+                    onChange={(e) => setPrisonForm({ ...prisonForm, contact_number: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
+                    placeholder="e.g. +94 11 269 5211"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#12304A] mb-1">Address *</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={255}
+                  value={prisonForm.address}
+                  onChange={(e) => setPrisonForm({ ...prisonForm, address: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Maximum Capacity *</label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={50000}
+                    value={prisonForm.capacity}
+                    onChange={(e) => setPrisonForm({ ...prisonForm, capacity: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#12304A] mb-1">Operational Status *</label>
+                  <select
+                    required
+                    value={prisonForm.status}
+                    onChange={(e) => setPrisonForm({ ...prisonForm, status: e.target.value })}
+                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                  >
+                    <option value="ACTIVE">ACTIVE</option>
+                    <option value="INACTIVE">INACTIVE</option>
+                    <option value="CLOSED">CLOSED</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPrisonModal(false)}
+                  className="px-3 py-2 rounded-lg border border-[#D9E2E8] text-[#667085] hover:bg-slate-50 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingPrison}
+                  className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-bold disabled:opacity-50"
+                >
+                  {submittingPrison ? 'Saving...' : 'Save Facility Changes'}
                 </button>
               </div>
             </form>

@@ -12,6 +12,12 @@ function validateBody(schema) {
       req.body = schema.parse(req.body);
       next();
     } catch (err) {
+      if (req.file && req.file.path) {
+        try {
+          const fs = require('fs');
+          if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+        } catch (_) {}
+      }
       if (err.errors) {
         const errorMessages = err.errors.map(e => ({
           field: Array.isArray(e.path) ? e.path.join('.') : '',

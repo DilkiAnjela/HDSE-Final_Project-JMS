@@ -284,6 +284,11 @@ test('Prison Officer Module - End-to-End Workflow & Security Tests', async (t) =
   });
 
   await t.test('8. POST /api/officer/prisoners registers a new inmate admission', async () => {
+    const cellsRes = await officerClient.get('/api/officer/cells');
+    assert.strictEqual(cellsRes.status, 200);
+    const availableCell = (cellsRes.data.data || []).find(
+      c => c.status === 'AVAILABLE' && Number(c.currentOccupants || 0) < Number(c.capacity || 0)
+    );
     const inmateNum = `INM-TEST-${Date.now().toString().slice(-5)}`;
     const res = await officerClient.post('/api/officer/prisoners', {
       inmate_number: inmateNum,
@@ -293,7 +298,7 @@ test('Prison Officer Module - End-to-End Workflow & Security Tests', async (t) =
       gender: 'MALE',
       national_id: '199504128899',
       security_level: 'MEDIUM',
-      cell_id: 'CEL001',
+      cell_id: availableCell ? availableCell.cell_id : null,
       admission_date: new Date().toISOString().slice(0, 10),
       reason_for_detention: 'Court Remand Order #8821'
     });

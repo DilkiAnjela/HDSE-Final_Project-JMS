@@ -5,11 +5,15 @@ const { isAuthenticated } = require('../middleware/authenticate');
 const { requireRole } = require('../middleware/authorize');
 const { validateBody, validateParams, validateQuery } = require('../middleware/validate');
 const { idParamSchema, paginationQuerySchema } = require('../validators/commonValidator');
+const uploadInmatePhoto = require('../middleware/inmatePhotoUpload');
+const { verifyUploadedImageMagicBytes } = uploadInmatePhoto;
 const {
   registerPrisonerSchema,
   registerVisitorSchema,
   createIncidentSchema,
-  requestTransferSchema
+  requestTransferSchema,
+  createCellSchema,
+  updateCellSchema
 } = require('../validators/officerValidator');
 
 // Strict session authentication & role authorization for Prison Officer
@@ -24,10 +28,14 @@ router.get('/profile', officerController.getOfficerProfile);
 // Prisoner Management
 router.get('/prisoners', validateQuery(paginationQuerySchema), officerController.getPrisoners);
 router.get('/prisoners/:id', validateParams(idParamSchema), officerController.getPrisonerById);
-router.post('/prisoners', validateBody(registerPrisonerSchema), officerController.registerPrisoner);
+router.post('/prisoners', uploadInmatePhoto.single('photo'), verifyUploadedImageMagicBytes, validateBody(registerPrisonerSchema), officerController.registerPrisoner);
 
 // Cell & Accommodation
 router.get('/cells', officerController.getCells);
+router.get('/cells/:id', validateParams(idParamSchema), officerController.getCellById);
+router.post('/cells', validateBody(createCellSchema), officerController.createCell);
+router.put('/cells/:id', validateParams(idParamSchema), validateBody(updateCellSchema), officerController.updateCell);
+router.patch('/cells/:id', validateParams(idParamSchema), validateBody(updateCellSchema), officerController.updateCell);
 
 // Daily Roll Call & Headcount
 router.get('/roll-call', officerController.getRollCall);

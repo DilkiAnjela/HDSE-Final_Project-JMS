@@ -1,16 +1,19 @@
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
+const path = require('path');
 require('dotenv').config();
 
 const crypto = require('crypto');
 const { sessionMiddleware } = require('./config/session');
+const { isAuthenticated } = require('./middleware/authenticate');
 const { csrfProtection, isOriginAllowed } = require('./middleware/csrfProtection');
 const { notFoundHandler } = require('./middleware/notFoundHandler');
 const { errorHandler } = require('./middleware/errorHandler');
 
 const authRoutes = require('./routes/authRoutes');
 const staffRoutes = require('./routes/staffRoutes');
+const prisonRoutes = require('./routes/prisonRoutes');
 const userAccountRoutes = require('./routes/userAccountRoutes');
 const profileRoutes = require('./routes/profileRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
@@ -23,8 +26,10 @@ const { checkDatabaseHealth } = require('./config/database');
 
 const app = express();
 
-// Security Headers
-app.use(helmet());
+// Security Headers (allow cross-origin image resources for secure frontend rendering)
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' }
+}));
 
 // CORS configuration for credentialed frontend requests
 app.use(cors({
@@ -54,6 +59,10 @@ app.use((req, res, next) => {
 // Persistent MySQL Session Middleware
 app.use(sessionMiddleware);
 
+// Protected static serving for inmate photos (requires active authenticated session)
+app.use('/uploads/inmates', isAuthenticated, express.static(path.join(__dirname, '../uploads/inmates')));
+app.use('/api/uploads/inmates', isAuthenticated, express.static(path.join(__dirname, '../uploads/inmates')));
+
 // CSRF Protection for mutation requests
 app.use(csrfProtection);
 
@@ -70,6 +79,7 @@ app.get('/api/health', async (req, res) => {
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/staff', staffRoutes);
+app.use('/api/prisons', prisonRoutes);
 app.use('/api/useraccounts', userAccountRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/dashboard', dashboardRoutes);

@@ -2,13 +2,13 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { authApi } from '../../api/authApi';
+import logoImg from '../../assets/logo.png';
 import {
   Eye,
   EyeOff,
   Shield,
   Users,
   AlertCircle,
-  Building2,
   ArrowRight,
   ArrowLeft,
   Lock,
@@ -150,17 +150,12 @@ export default function Login({ defaultPortal = null }) {
       {/* Top Government / Institutional Brand Bar */}
       <header className="w-full max-w-5xl mx-auto flex items-center justify-between py-2 border-b border-[#D9E2E8]/60">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#12304A] flex items-center justify-center text-[#6FB8C8] shadow-sm">
-            <Building2 size={22} />
-          </div>
-          <div>
-            <h1 className="text-sm sm:text-base font-bold text-[#12304A] tracking-tight leading-tight">
-              SMART JAIL MANAGEMENT SYSTEM
-            </h1>
-            <p className="text-[11px] text-[#6FB8C8] font-semibold tracking-wider uppercase">
-              Democratic Socialist Republic of Sri Lanka
-            </p>
-          </div>
+          <img
+            src={logoImg}
+            alt="Smart Jail Management System"
+            className="h-14 w-auto object-contain flex-shrink-0"
+            style={{ maxWidth: '160px' }}
+          />
         </div>
 
         <div className="hidden sm:flex items-center gap-2 px-3 py-1 bg-white rounded-full border border-[#D9E2E8] shadow-xs">

@@ -72,7 +72,7 @@ function errorHandler(err, req, res, next) {
     if (err.code === 'LIMIT_FILE_SIZE') {
       statusCode = 413;
       errorCode = 'PAYLOAD_TOO_LARGE';
-      message = 'File size exceeds maximum permitted limit (10MB).';
+      message = 'File size exceeds maximum permitted upload limit.';
     } else if (err.code === 'LIMIT_UNEXPECTED_FILE') {
       statusCode = 400;
       errorCode = 'UNEXPECTED_FILE';
@@ -82,6 +82,14 @@ function errorHandler(err, req, res, next) {
       errorCode = 'FILE_UPLOAD_ERROR';
       message = err.message || 'File upload failed.';
     }
+  }
+
+  // Cleanup temporary file if an error occurred during request processing
+  if (req.file && req.file.path) {
+    try {
+      const fs = require('fs');
+      if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+    } catch (_) {}
   }
 
   // 4. CSRF Errors

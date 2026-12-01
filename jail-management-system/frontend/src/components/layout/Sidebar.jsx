@@ -1,5 +1,6 @@
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import logoImg from '../../assets/logo.png';
 import {
   LayoutDashboard, Users, UserCog, User, Shield, LogOut, X, Building2,
   Scale, FileText, Calendar, ScrollText, Award, FileCheck, CheckSquare,
@@ -12,6 +13,7 @@ const adminLinks = [
   { to: '/admin/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/admin/staff', icon: Users, label: 'Staff Management' },
   { to: '/admin/accounts', icon: UserCog, label: 'User Accounts' },
+  { to: '/admin/prisons', icon: Building2, label: 'Prison Management' },
   { to: '/reports', icon: BarChart3, label: 'Administrative Reports' },
   { to: '/profile', icon: User, label: 'My Profile' },
   { to: '/security-settings', icon: Shield, label: 'Security Settings' },
@@ -36,6 +38,7 @@ const prisonOfficerLinks = [
   { to: '/officer/dashboard?tab=prisoners', icon: Users, label: 'Prisoners Management' },
   { to: '/officer/dashboard?tab=admission', icon: UserPlus, label: 'Admission & Intake' },
   { to: '/officer/dashboard?tab=records', icon: FileText, label: 'Prisoner Records' },
+  { to: '/officer/dashboard?tab=prison', icon: Shield, label: 'Prison Management' },
   { to: '/officer/dashboard?tab=cells', icon: Building2, label: 'Cell & Accommodation' },
   { to: '/officer/dashboard?tab=transfers', icon: ArrowRightLeft, label: 'Transfers Management' },
   { to: '/officer/dashboard?tab=visitors', icon: UserCheck, label: 'Visitor Management' },
@@ -107,26 +110,13 @@ export default function Sidebar({ isOpen, onClose }) {
       lg:translate-x-0
     `}>
       {/* Logo / Title */}
-      <div className="flex items-center justify-between h-16 px-5 border-b border-white/10 flex-shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[#6FB8C8] flex items-center justify-center">
-            {user?.role === 'LEGAL_OFFICER' ? (
-              <Scale size={18} className="text-[#12304A]" />
-            ) : user?.role === 'MEDICAL_OFFICER' ? (
-              <Stethoscope size={18} className="text-[#12304A]" />
-            ) : user?.role === 'REHABILITATION_OFFICER' ? (
-              <Award size={18} className="text-[#12304A]" />
-            ) : (
-              <Building2 size={18} className="text-white" />
-            )}
-          </div>
-          <div>
-            <h1 className="text-sm font-bold leading-tight tracking-wide">SMART JAIL</h1>
-            <p className="text-[10px] text-[#6FB8C8] tracking-widest uppercase">
-              {user?.role === 'LEGAL_OFFICER' ? 'LEGAL DIVISION' : user?.role === 'MEDICAL_OFFICER' ? 'HEALTHCARE DIVISION' : user?.role === 'REHABILITATION_OFFICER' ? 'REHABILITATION DIVISION' : 'MANAGEMENT SYSTEM'}
-            </p>
-          </div>
-        </div>
+      <div className="flex items-center justify-between h-16 px-4 border-b border-white/10 flex-shrink-0">
+        <img
+          src={logoImg}
+          alt="Smart Jail Management System"
+          className="h-12 w-auto object-contain"
+          style={{ maxWidth: '140px', filter: 'invert(1) hue-rotate(180deg) brightness(1.15)' }}
+        />
         <button onClick={onClose} className="lg:hidden text-white/60 hover:text-white">
           <X size={20} />
         </button>

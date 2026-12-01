@@ -1,6 +1,7 @@
 const pool = require('../config/database');
 const { logAuditEvent } = require('./auditService');
 const { generateNextCode } = require('./idGeneratorService');
+const AppError = require('../utils/AppError');
 
 /**
  * Resolves the operational prison_id for the logged-in staff member.
@@ -127,12 +128,14 @@ async function getOfficerOverview(staffId) {
     [prisonId]
   );
   const institution = prisonRows[0] || {
-    prison_id: 1,
+    prison_id: prisonId,
     prison_code: 'PRIS-WEL-01',
     prison_name: 'Welikada Maximum Security Prison',
     prison_type: 'Maximum Security',
-    district: 'Colombo'
+    district: 'Colombo',
+    status: 'ACTIVE'
   };
+  const authorizedPrisons = prisonRows.filter(p => p.status === 'ACTIVE');
 
   // Officer Shift Determination based on current time
   const currentHour = new Date().getHours();
@@ -211,6 +214,7 @@ async function getOfficerOverview(staffId) {
 
   return {
     institution,
+    authorizedPrisons,
     currentShift: shift,
     recentAdmissions,
     pendingTransfers: transfers,
@@ -277,7 +281,7 @@ async function listPrisoners({
   const [inmates] = await pool.query(
     `SELECT 
        i.inmate_id, i.inmate_number, i.first_name, i.last_name, i.full_name,
-       i.NIC, i.date_of_birth, i.gender, i.nationality, i.admission_date,
+       i.NIC, i.date_of_birth, i.gender, i.nationality, i.photo, i.admission_date,
        i.legal_status, i.inmate_status, i.next_of_kin_name, i.next_of_kin_relationship,
        i.next_of_kin_phone,
        c.cell_id, c.block, c.floor, c.cell_number, c.cell_type, c.security_level
@@ -326,10 +330,11 @@ async function getPrisonerById(inmateId, staffId) {
   // Fetch admission history
   const [admissions] = await pool.query(
     `SELECT admission_id, admission_number, admission_date, admission_time, admission_type,
-            legal_status, committing_authority, court_name, case_number, remarks
+            legal_status, committing_authority, court_name, case_number,
+            court_order_reference, court_order_date, sentence_details, remarks
      FROM admission
      WHERE inmate_id = ?
-     ORDER BY admission_date DESC`,
+     ORDER BY admission_date DESC, admission_time DESC`,
     [inmateId]
   );
 
@@ -363,75 +368,252 @@ async function getPrisonerById(inmateId, staffId) {
 
 /**
  * 5. Register New Prisoner / Quick Admission
+ * Atomically populates inmate, admission, and optional cell_assignment tables.
  */
 async function registerPrisoner({ prisonerData, staffUser, ipAddress, userAgent }) {
-  const prisonId = await resolveOfficerPrisonId(staffUser.staffId);
+  const authorizedPrisonId = await resolveOfficerPrisonId(staffUser.staffId);
+  const requestedPrisonId = prisonerData.prison_id ? String(prisonerData.prison_id).trim() : authorizedPrisonId;
+
+  if (requestedPrisonId !== authorizedPrisonId) {
+    throw AppError.forbidden('You are only authorized to register inmate admissions for your assigned prison.');
+  }
+
+  const prisonId = authorizedPrisonId;
   const connection = await pool.getConnection();
 
   try {
     await connection.beginTransaction();
 
-    const inmateId = await generateNextCode('INMATE', connection);
-    const inmateNumber = prisonerData.inmate_number || inmateId;
-    const fullName = `${prisonerData.first_name} ${prisonerData.last_name}`.trim();
-
-    // 1. Insert Inmate
-    await connection.execute(
-      `INSERT INTO inmate (
-        inmate_id, inmate_number, first_name, last_name, full_name, NIC, date_of_birth,
-        gender, nationality, address, admission_date, legal_status, inmate_status,
-        next_of_kin_name, next_of_kin_relationship, next_of_kin_phone, next_of_kin_status,
-        prison_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), ?, 'ACTIVE', ?, ?, ?, 'ACTIVE', ?)`,
-      [
-        inmateId,
-        inmateNumber,
-        prisonerData.first_name.trim(),
-        prisonerData.last_name.trim(),
-        fullName,
-        prisonerData.NIC ? prisonerData.NIC.trim() : null,
-        prisonerData.date_of_birth,
-        prisonerData.gender || 'MALE',
-        prisonerData.nationality || 'Sri Lankan',
-        prisonerData.address || null,
-        prisonerData.legal_status || 'REMAND',
-        prisonerData.next_of_kin_name || null,
-        prisonerData.next_of_kin_relationship || null,
-        prisonerData.next_of_kin_phone || null,
-        prisonId
-      ]
+    // Verify receiving prison is active
+    const [prisonRows] = await connection.query(
+      'SELECT prison_id, status FROM prison WHERE prison_id = ?',
+      [prisonId]
     );
+    if (prisonRows.length === 0 || prisonRows[0].status !== 'ACTIVE') {
+      throw AppError.badRequest('Assigned prison facility is invalid or inactive.');
+    }
 
-    // 2. Cell Assignment if cell selected
-    if (prisonerData.cell_id) {
-      const assignmentId = await generateNextCode('CELL_ASSIGNMENT', connection);
+    const firstName = prisonerData.first_name.trim();
+    const lastName = prisonerData.last_name.trim();
+    const fullName = `${firstName} ${lastName}`.trim();
+    const nicValue = (prisonerData.NIC || prisonerData.national_id || '').trim() || null;
+    const nationality = (prisonerData.nationality || '').trim() || 'Sri Lankan';
+    const address = (prisonerData.address || '').trim() || null;
+    const legalStatus = prisonerData.legal_status || 'REMAND';
+    const admissionDate = (prisonerData.admission_date || '').trim() || new Date().toISOString().split('T')[0];
+    const admissionTime = (prisonerData.admission_time || '').trim() || new Date().toTimeString().slice(0, 8);
+    const admissionType = (prisonerData.admission_type || '').trim() || 'Court Committal';
+    const committingAuthority = (prisonerData.committing_authority || '').trim() || null;
+    const courtName = (prisonerData.court_name || '').trim() || null;
+    const caseNumber = (prisonerData.case_number || prisonerData.court_case_reference || '').trim() || null;
+    const courtOrderReference = (prisonerData.court_order_reference || '').trim() || null;
+    const courtOrderDate = (prisonerData.court_order_date || '').trim() || null;
+    const sentenceDetails = (
+      prisonerData.sentence_details ||
+      prisonerData.offense ||
+      prisonerData.offence ||
+      prisonerData.reason_for_detention ||
+      ''
+    ).trim() || null;
+    const remarks = (prisonerData.remarks || '').trim() || null;
+
+    const nextOfKinName = (prisonerData.next_of_kin_name || '').trim() || null;
+    const nextOfKinRelationship = (prisonerData.next_of_kin_relationship || '').trim() || null;
+    const nextOfKinNIC = (prisonerData.next_of_kin_NIC || '').trim() || null;
+    const nextOfKinAddress = (prisonerData.next_of_kin_address || '').trim() || null;
+    const nextOfKinPhone = (prisonerData.next_of_kin_phone || '').trim() || null;
+    const nextOfKinStatus = nextOfKinName ? 'ACTIVE' : null;
+
+    // 1. Validate optional cell assignment with row lock before inserting/updating
+    const selectedCellId = prisonerData.cell_id ? String(prisonerData.cell_id).trim() : null;
+    let cellToMarkFull = false;
+
+    if (selectedCellId) {
+      const [cellRows] = await connection.query(
+        'SELECT cell_id, prison_id, cell_number, capacity, status FROM cell WHERE cell_id = ? FOR UPDATE',
+        [selectedCellId]
+      );
+      if (cellRows.length === 0) {
+        throw AppError.badRequest('Selected cell does not exist.');
+      }
+      const targetCell = cellRows[0];
+      if (targetCell.prison_id !== prisonId) {
+        throw AppError.badRequest('Selected cell does not belong to the receiving prison.');
+      }
+      if (targetCell.status !== 'AVAILABLE') {
+        throw AppError.badRequest(`Cell ${targetCell.cell_number} is currently ${targetCell.status} and cannot accept new admissions.`);
+      }
+
+      const [occRows] = await connection.query(
+        `SELECT COUNT(*) AS occupied FROM cell_assignment WHERE cell_id = ? AND status = 'ACTIVE' FOR UPDATE`,
+        [selectedCellId]
+      );
+      const currentOccupied = Number(occRows[0]?.occupied || 0);
+      if (currentOccupied >= Number(targetCell.capacity)) {
+        throw AppError.badRequest(`Cell ${targetCell.cell_number} has reached its maximum capacity (${targetCell.capacity}).`);
+      }
+      if (currentOccupied + 1 >= Number(targetCell.capacity)) {
+        cellToMarkFull = true;
+      }
+    }
+
+    // 2. Duplicate NIC check & readmission linking
+    let inmateId;
+    let inmateNumber;
+    let isReadmission = false;
+    let savedPhoto = prisonerData.photo || null;
+
+    if (nicValue) {
+      const [existingRows] = await connection.query(
+        'SELECT inmate_id, inmate_number, full_name, inmate_status, photo FROM inmate WHERE NIC = ? FOR UPDATE',
+        [nicValue]
+      );
+      if (existingRows.length > 0) {
+        const existing = existingRows[0];
+        if (existing.inmate_status === 'ACTIVE') {
+          throw AppError.conflict(
+            `An active inmate record with NIC "${nicValue}" already exists (${existing.inmate_number} - ${existing.full_name}).`
+          );
+        }
+        // Link new admission to previously released inmate instead of creating duplicate profile
+        isReadmission = true;
+        inmateId = existing.inmate_id;
+        inmateNumber = existing.inmate_number;
+        savedPhoto = prisonerData.photo || existing.photo || null;
+      }
+    }
+
+    if (isReadmission) {
       await connection.execute(
-        `INSERT INTO cell_assignment (
-          assignment_id, inmate_id, cell_id, assigned_date, assigned_by, status, remarks
-        ) VALUES (?, ?, ?, CURDATE(), ?, 'ACTIVE', ?)`,
-        [assignmentId, inmateId, prisonerData.cell_id, staffUser.staffId, prisonerData.remarks || 'Standard committal']
+        `UPDATE inmate
+         SET first_name = ?, last_name = ?, full_name = ?, date_of_birth = ?, gender = ?,
+             nationality = ?, address = COALESCE(?, address), photo = ?, admission_date = ?,
+             prison_id = ?, cell_id = ?, legal_status = ?, inmate_status = 'ACTIVE',
+             next_of_kin_name = COALESCE(?, next_of_kin_name),
+             next_of_kin_relationship = COALESCE(?, next_of_kin_relationship),
+             next_of_kin_NIC = COALESCE(?, next_of_kin_NIC),
+             next_of_kin_address = COALESCE(?, next_of_kin_address),
+             next_of_kin_phone = COALESCE(?, next_of_kin_phone),
+             next_of_kin_status = COALESCE(?, next_of_kin_status)
+         WHERE inmate_id = ?`,
+        [
+          firstName, lastName, fullName, prisonerData.date_of_birth, prisonerData.gender || 'MALE',
+          nationality, address, savedPhoto, admissionDate,
+          prisonId, selectedCellId, legalStatus,
+          nextOfKinName, nextOfKinRelationship, nextOfKinNIC, nextOfKinAddress, nextOfKinPhone, nextOfKinStatus,
+          inmateId
+        ]
+      );
+    } else {
+      inmateId = await generateNextCode('INMATE', connection);
+      inmateNumber = (prisonerData.inmate_number || '').trim() || inmateId;
+
+      if (prisonerData.inmate_number) {
+        const [dupNum] = await connection.query(
+          'SELECT inmate_id FROM inmate WHERE inmate_number = ?',
+          [inmateNumber]
+        );
+        if (dupNum.length > 0) {
+          throw AppError.conflict(`Inmate number "${inmateNumber}" is already assigned.`);
+        }
+      }
+
+      // Insert permanent profile & current placement into inmate table
+      await connection.execute(
+        `INSERT INTO inmate (
+          inmate_id, inmate_number, first_name, last_name, full_name, NIC, date_of_birth,
+          gender, nationality, address, photo, admission_date, prison_id, cell_id,
+          legal_status, inmate_status,
+          next_of_kin_name, next_of_kin_relationship, next_of_kin_NIC,
+          next_of_kin_address, next_of_kin_phone, next_of_kin_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?)`,
+        [
+          inmateId,
+          inmateNumber,
+          firstName,
+          lastName,
+          fullName,
+          nicValue,
+          prisonerData.date_of_birth,
+          prisonerData.gender || 'MALE',
+          nationality,
+          address,
+          savedPhoto,
+          admissionDate,
+          prisonId,
+          selectedCellId,
+          legalStatus,
+          nextOfKinName,
+          nextOfKinRelationship,
+          nextOfKinNIC,
+          nextOfKinAddress,
+          nextOfKinPhone,
+          nextOfKinStatus
+        ]
       );
     }
 
-    // 3. Admission Record
+    // 3. Cell Assignment record if cell selected
+    let assignmentId = null;
+    if (selectedCellId) {
+      const [activeCas] = await connection.query(
+        `SELECT assignment_id FROM cell_assignment WHERE inmate_id = ? AND status = 'ACTIVE' FOR UPDATE`,
+        [inmateId]
+      );
+      if (activeCas.length > 0) {
+        if (!isReadmission) {
+          throw AppError.conflict('Inmate already has an active cell assignment.');
+        }
+        await connection.execute(
+          `UPDATE cell_assignment SET status = 'ENDED' WHERE inmate_id = ? AND status = 'ACTIVE'`,
+          [inmateId]
+        );
+      }
+
+      assignmentId = await generateNextCode('CELL_ASSIGNMENT', connection);
+      await connection.execute(
+        `INSERT INTO cell_assignment (
+          assignment_id, inmate_id, cell_id, assigned_date, assigned_by, status, remarks
+        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)`,
+        [assignmentId, inmateId, selectedCellId, admissionDate, staffUser.staffId, remarks || 'Initial admission cell allocation']
+      );
+
+      if (cellToMarkFull) {
+        await connection.execute(
+          `UPDATE cell SET status = 'FULL' WHERE cell_id = ?`,
+          [selectedCellId]
+        );
+      }
+    }
+
+    // 4. Admission event record
     const admissionId = await generateNextCode('ADMISSION', connection);
-    const admissionNumber = `ADM-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const admNumeric = admissionId.replace(/^ADM/i, '').padStart(4, '0');
+    const admissionYear = String(admissionDate).slice(0, 4) || new Date().getFullYear();
+    const admissionNumber = `ADM-${admissionYear}-${admNumeric}`;
+
     await connection.execute(
       `INSERT INTO admission (
         admission_id, inmate_id, prison_id, admission_number, admission_date, admission_time,
-        admission_type, legal_status, committing_authority, court_name, case_number, remarks
-      ) VALUES (?, ?, ?, ?, CURDATE(), CURTIME(), ?, ?, ?, ?, ?, ?)`,
+        admission_type, legal_status, committing_authority, court_name, case_number,
+        court_order_reference, court_order_date, sentence_details, remarks
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         admissionId,
         inmateId,
         prisonId,
         admissionNumber,
-        prisonerData.admission_type || 'Court Committal',
-        prisonerData.legal_status || 'REMAND',
-        prisonerData.committing_authority || 'Magistrate Court',
-        prisonerData.court_name || null,
-        prisonerData.case_number || null,
-        prisonerData.remarks || null
+        admissionDate,
+        admissionTime,
+        admissionType,
+        legalStatus,
+        committingAuthority,
+        courtName,
+        caseNumber,
+        courtOrderReference,
+        courtOrderDate,
+        sentenceDetails,
+        remarks
       ]
     );
 
@@ -445,9 +627,16 @@ async function registerPrisoner({ prisonerData, staffUser, ipAddress, userAgent 
       details: {
         inmateId,
         inmateNumber,
+        admissionId,
+        admissionNumber,
+        assignmentId,
         fullName,
         prisonId,
-        cellId: prisonerData.cell_id || null
+        cellId: selectedCellId,
+        assignedBy: staffUser.staffId,
+        legalStatus,
+        isReadmission,
+        photo: savedPhoto
       }
     });
 
@@ -455,8 +644,15 @@ async function registerPrisoner({ prisonerData, staffUser, ipAddress, userAgent 
       inmateId,
       inmateNumber,
       fullName,
+      photo: savedPhoto,
+      admissionId,
       admissionNumber,
-      prisonId
+      assignmentId,
+      prisonId,
+      cellId: selectedCellId,
+      assignedBy: selectedCellId ? staffUser.staffId : null,
+      legalStatus,
+      isReadmission
     };
   } catch (err) {
     await connection.rollback();
@@ -467,17 +663,25 @@ async function registerPrisoner({ prisonerData, staffUser, ipAddress, userAgent 
 }
 
 /**
- * 6. Cell Accommodation List
+ * 6. Cell Accommodation List (scoped & authorized by officer's prison)
  */
-async function listCells(staffId) {
-  const prisonId = await resolveOfficerPrisonId(staffId);
+async function listCells(staffId, requestedPrisonId = null) {
+  const authorizedPrisonId = await resolveOfficerPrisonId(staffId);
+  const prisonId = requestedPrisonId ? String(requestedPrisonId).trim() : authorizedPrisonId;
+
+  if (prisonId !== authorizedPrisonId) {
+    throw AppError.forbidden('You are not authorized to access cell records for another prison.');
+  }
 
   const [cells] = await pool.query(
     `SELECT 
-       c.cell_id, c.prison_id, c.block, c.floor, c.cell_number, c.cell_type,
+       c.cell_id, c.prison_id, p.prison_name, p.prison_code,
+       c.block, c.floor, c.cell_number, c.cell_type,
        c.capacity, c.security_level, c.status, c.remarks,
-       COUNT(ca.assignment_id) AS currentOccupants
+       COUNT(ca.assignment_id) AS currentOccupants,
+       GREATEST(0, c.capacity - COUNT(ca.assignment_id)) AS availableCapacity
      FROM cell c
+     LEFT JOIN prison p ON c.prison_id = p.prison_id
      LEFT JOIN cell_assignment ca ON c.cell_id = ca.cell_id AND ca.status = 'ACTIVE'
      WHERE c.prison_id = ?
      GROUP BY c.cell_id
@@ -486,6 +690,244 @@ async function listCells(staffId) {
   );
 
   return cells;
+}
+
+/**
+ * 6b. Get Single Cell Detail Record (authorized by officer's prison)
+ */
+async function getCellById(cellId, staffId) {
+  const authorizedPrisonId = await resolveOfficerPrisonId(staffId);
+
+  const [rows] = await pool.query(
+    `SELECT 
+       c.cell_id, c.prison_id, p.prison_name, p.prison_code,
+       c.block, c.floor, c.cell_number, c.cell_type,
+       c.capacity, c.security_level, c.status, c.remarks,
+       COUNT(ca.assignment_id) AS currentOccupants,
+       GREATEST(0, c.capacity - COUNT(ca.assignment_id)) AS availableCapacity
+     FROM cell c
+     LEFT JOIN prison p ON c.prison_id = p.prison_id
+     LEFT JOIN cell_assignment ca ON c.cell_id = ca.cell_id AND ca.status = 'ACTIVE'
+     WHERE c.cell_id = ?
+     GROUP BY c.cell_id`,
+    [cellId]
+  );
+
+  if (rows.length === 0) return null;
+  const cell = rows[0];
+  if (cell.prison_id !== authorizedPrisonId) {
+    throw AppError.forbidden('You are not authorized to access cells for another prison.');
+  }
+  return cell;
+}
+
+/**
+ * 6c. Create New Cell in Existing cell Table
+ */
+async function createCell({ cellData, staffUser, ipAddress, userAgent }) {
+  const authorizedPrisonId = await resolveOfficerPrisonId(staffUser.staffId);
+  const targetPrisonId = cellData.prison_id ? String(cellData.prison_id).trim() : authorizedPrisonId;
+
+  if (targetPrisonId !== authorizedPrisonId) {
+    throw AppError.forbidden('You are only authorized to manage cells in your assigned prison.');
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+
+    const [prisonRows] = await connection.query(
+      'SELECT prison_id, prison_name, prison_code, status FROM prison WHERE prison_id = ?',
+      [targetPrisonId]
+    );
+    if (prisonRows.length === 0 || prisonRows[0].status !== 'ACTIVE') {
+      throw AppError.badRequest('Selected prison is invalid or inactive.');
+    }
+
+    const block = cellData.block.trim();
+    const cellNumber = cellData.cell_number.trim();
+    const floor = Number(cellData.floor);
+    const capacity = Number(cellData.capacity);
+    const cellType = cellData.cell_type.trim();
+    const securityLevel = cellData.security_level;
+    const status = cellData.status || 'AVAILABLE';
+    const remarks = cellData.remarks ? cellData.remarks.trim() : null;
+
+    // Prevent duplicate cell_number within the same prison and block
+    const [dupRows] = await connection.query(
+      `SELECT cell_id FROM cell
+       WHERE prison_id = ? AND LOWER(block) = LOWER(?) AND LOWER(cell_number) = LOWER(?)`,
+      [targetPrisonId, block, cellNumber]
+    );
+    if (dupRows.length > 0) {
+      throw AppError.conflict(`Cell "${cellNumber}" already exists in ${block} of this prison.`);
+    }
+
+    const cellId = await generateNextCode('CELL', connection);
+
+    await connection.execute(
+      `INSERT INTO cell (
+        cell_id, prison_id, block, floor, cell_number, cell_type,
+        capacity, security_level, status, remarks
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [cellId, targetPrisonId, block, floor, cellNumber, cellType, capacity, securityLevel, status, remarks]
+    );
+
+    await connection.commit();
+
+    await logAuditEvent({
+      userId: staffUser.userId,
+      actionType: 'CELL_CREATED',
+      ipAddress,
+      userAgent,
+      details: { cellId, prisonId: targetPrisonId, block, floor, cellNumber, cellType, capacity, securityLevel, status }
+    });
+
+    return {
+      cell_id: cellId,
+      prison_id: targetPrisonId,
+      prison_name: prisonRows[0].prison_name,
+      prison_code: prisonRows[0].prison_code,
+      block,
+      floor,
+      cell_number: cellNumber,
+      cell_type: cellType,
+      capacity,
+      security_level: securityLevel,
+      status,
+      remarks,
+      currentOccupants: 0,
+      availableCapacity: capacity
+    };
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
+}
+
+/**
+ * 6d. Update Existing Cell Details in cell Table
+ */
+async function updateCell({ cellId, cellData, staffUser, ipAddress, userAgent }) {
+  const authorizedPrisonId = await resolveOfficerPrisonId(staffUser.staffId);
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    const [existingRows] = await connection.query(
+      'SELECT * FROM cell WHERE cell_id = ? FOR UPDATE',
+      [cellId]
+    );
+    if (existingRows.length === 0) {
+      throw AppError.notFound('Cell record not found.');
+    }
+    const existing = existingRows[0];
+
+    if (existing.prison_id !== authorizedPrisonId) {
+      throw AppError.forbidden('You are not authorized to edit cells belonging to another prison.');
+    }
+
+    const targetPrisonId = cellData.prison_id ? String(cellData.prison_id).trim() : existing.prison_id;
+    if (targetPrisonId !== authorizedPrisonId) {
+      throw AppError.forbidden('You are not authorized to assign cells to another prison.');
+    }
+
+    // Active occupancy protection rules
+    const [occRows] = await connection.query(
+      `SELECT COUNT(*) AS occupied FROM cell_assignment WHERE cell_id = ? AND status = 'ACTIVE' FOR UPDATE`,
+      [cellId]
+    );
+    const currentOccupied = Number(occRows[0]?.occupied || 0);
+
+    if (targetPrisonId !== existing.prison_id && currentOccupied > 0) {
+      throw AppError.conflict('Cannot change prison for a cell that currently has active inmate assignments.');
+    }
+
+    const block = cellData.block.trim();
+    const cellNumber = cellData.cell_number.trim();
+    const floor = Number(cellData.floor);
+    const capacity = Number(cellData.capacity);
+    const cellType = cellData.cell_type.trim();
+    const securityLevel = cellData.security_level;
+    const status = cellData.status || existing.status;
+    const remarks = cellData.remarks !== undefined ? (cellData.remarks ? cellData.remarks.trim() : null) : existing.remarks;
+
+    if (capacity < currentOccupied) {
+      throw AppError.conflict(
+        `Cannot reduce capacity to ${capacity} because ${currentOccupied} active inmate(s) are currently assigned to this cell.`
+      );
+    }
+
+    if (currentOccupied > 0 && ['MAINTENANCE', 'UNAVAILABLE'].includes(status)) {
+      throw AppError.conflict(
+        `Cannot set cell status to ${status} while ${currentOccupied} active inmate(s) are assigned to it.`
+      );
+    }
+
+    if (currentOccupied >= capacity && status === 'AVAILABLE') {
+      throw AppError.badRequest(
+        `Cell is at full capacity (${currentOccupied}/${capacity}) and cannot be marked AVAILABLE.`
+      );
+    }
+
+    // Check duplicate cell_number within prison + block excluding this cell
+    const [dupRows] = await connection.query(
+      `SELECT cell_id FROM cell
+       WHERE prison_id = ? AND LOWER(block) = LOWER(?) AND LOWER(cell_number) = LOWER(?) AND cell_id <> ?`,
+      [targetPrisonId, block, cellNumber, cellId]
+    );
+    if (dupRows.length > 0) {
+      throw AppError.conflict(`Cell "${cellNumber}" already exists in ${block} of this prison.`);
+    }
+
+    await connection.execute(
+      `UPDATE cell
+       SET block = ?, floor = ?, cell_number = ?, cell_type = ?,
+           capacity = ?, security_level = ?, status = ?, remarks = ?
+       WHERE cell_id = ?`,
+      [block, floor, cellNumber, cellType, capacity, securityLevel, status, remarks, cellId]
+    );
+
+    const [prisonRows] = await connection.query(
+      'SELECT prison_name, prison_code FROM prison WHERE prison_id = ?',
+      [targetPrisonId]
+    );
+
+    await connection.commit();
+
+    await logAuditEvent({
+      userId: staffUser.userId,
+      actionType: 'CELL_UPDATED',
+      ipAddress,
+      userAgent,
+      details: { cellId, prisonId: targetPrisonId, block, floor, cellNumber, cellType, capacity, securityLevel, status }
+    });
+
+    return {
+      cell_id: cellId,
+      prison_id: targetPrisonId,
+      prison_name: prisonRows[0]?.prison_name || null,
+      prison_code: prisonRows[0]?.prison_code || null,
+      block,
+      floor,
+      cell_number: cellNumber,
+      cell_type: cellType,
+      capacity,
+      security_level: securityLevel,
+      status,
+      remarks,
+      currentOccupants: currentOccupied,
+      availableCapacity: Math.max(0, capacity - currentOccupied)
+    };
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
 }
 
 /**
@@ -902,6 +1344,9 @@ module.exports = {
   getPrisonerById,
   registerPrisoner,
   listCells,
+  getCellById,
+  createCell,
+  updateCell,
   getDailyRollCall,
   saveDailyRollCall,
   listVisitors,
