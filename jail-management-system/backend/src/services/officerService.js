@@ -831,8 +831,8 @@ async function updateCell({ cellId, cellData, staffUser, ipAddress, userAgent })
     }
 
     const targetPrisonId = cellData.prison_id ? String(cellData.prison_id).trim() : existing.prison_id;
-    if (targetPrisonId !== authorizedPrisonId) {
-      throw AppError.forbidden('You are not authorized to assign cells to another prison.');
+    if (targetPrisonId !== existing.prison_id || targetPrisonId !== authorizedPrisonId) {
+      throw AppError.forbidden('You are not authorized to reassign or move cells to another prison.');
     }
 
     // Active occupancy protection rules

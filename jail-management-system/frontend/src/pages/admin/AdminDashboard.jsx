@@ -5,7 +5,7 @@ import { dashboardApi } from '../../api/dashboardApi';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import StatusBadge from '../../components/common/StatusBadge';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
-import { Users, UserCheck, UserPlus, ShieldAlert, Clock, Shield, MonitorCheck, UserX, Plus, Activity } from 'lucide-react';
+import { Users, UserCheck, UserPlus, ShieldAlert, Clock, Shield, MonitorCheck, UserX, Plus, Activity, Building2 } from 'lucide-react';
 
 export default function AdminDashboard() {
   const { user } = useAuth();
@@ -79,6 +79,9 @@ export default function AdminDashboard() {
             </Link>
             <Link to="/admin/accounts" className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#6FB8C8] text-white rounded-lg text-sm font-medium hover:bg-[#5AA0B0] transition-colors">
               <UserPlus size={16} /> Create User Account
+            </Link>
+            <Link to="/admin/prisons" className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#1E5A7A] text-white rounded-lg text-sm font-medium hover:bg-[#12304A] transition-colors">
+              <Building2 size={16} /> Prison &amp; Cell Monitoring
             </Link>
           </div>
 

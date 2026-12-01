@@ -38,7 +38,6 @@ const prisonOfficerLinks = [
   { to: '/officer/dashboard?tab=prisoners', icon: Users, label: 'Prisoners Management' },
   { to: '/officer/dashboard?tab=admission', icon: UserPlus, label: 'Admission & Intake' },
   { to: '/officer/dashboard?tab=records', icon: FileText, label: 'Prisoner Records' },
-  { to: '/officer/dashboard?tab=prison', icon: Shield, label: 'Prison Management' },
   { to: '/officer/dashboard?tab=cells', icon: Building2, label: 'Cell & Accommodation' },
   { to: '/officer/dashboard?tab=transfers', icon: ArrowRightLeft, label: 'Transfers Management' },
   { to: '/officer/dashboard?tab=visitors', icon: UserCheck, label: 'Visitor Management' },

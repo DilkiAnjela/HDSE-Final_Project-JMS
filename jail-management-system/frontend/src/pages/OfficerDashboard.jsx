@@ -4,7 +4,6 @@ import { useAuth } from '../context/AuthContext';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import { officerApi } from '../api/officerApi';
-import { prisonApi } from '../api/prisonApi';
 import {
   Users, Shield, AlertTriangle, UserCheck, Calendar,
   Building2, ArrowRightLeft, Clock, Search, Plus,
@@ -18,7 +17,8 @@ import {
 export default function OfficerDashboard() {
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
-  const tabFromUrl = searchParams.get('tab') || 'overview';
+  const rawTabFromUrl = searchParams.get('tab') || 'overview';
+  const tabFromUrl = rawTabFromUrl === 'prison' ? 'overview' : rawTabFromUrl;
   const [activeTab, setActiveTab] = useState(tabFromUrl);
 
   const [loading, setLoading] = useState(true);
@@ -28,8 +28,8 @@ export default function OfficerDashboard() {
 
   // Sync tab with URL
   useEffect(() => {
-    const t = searchParams.get('tab') || 'overview';
-    setActiveTab(t);
+    const raw = searchParams.get('tab') || 'overview';
+    setActiveTab(raw === 'prison' ? 'overview' : raw);
   }, [searchParams]);
 
   const switchTab = (tabKey) => {
@@ -192,22 +192,6 @@ export default function OfficerDashboard() {
   const [submittingCell, setSubmittingCell] = useState(false);
   const [loadingCellDetail, setLoadingCellDetail] = useState(false);
 
-  // Authorized Prison Facility Management State
-  const [managedPrison, setManagedPrison] = useState(null);
-  const [showPrisonModal, setShowPrisonModal] = useState(false);
-  const [prisonForm, setPrisonForm] = useState({
-    prison_code: '',
-    prison_name: '',
-    prison_type: 'Maximum Security',
-    address: '',
-    district: '',
-    contact_number: '',
-    capacity: 1,
-    status: 'ACTIVE'
-  });
-  const [prisonModalError, setPrisonModalError] = useState('');
-  const [submittingPrison, setSubmittingPrison] = useState(false);
-
   // Initial Data Fetching
   const fetchDashboardData = useCallback(async () => {
     try {
@@ -253,14 +237,6 @@ export default function OfficerDashboard() {
       } else if (tab === 'cells') {
         const res = await officerApi.getCells();
         if (res.data?.success) setCells(res.data.data || []);
-
-      } else if (tab === 'prison') {
-        const listRes = await prisonApi.getAll();
-        if (listRes.data?.success && listRes.data.data?.length > 0) {
-          const authPrison = listRes.data.data[0];
-          const detailRes = await prisonApi.getById(authPrison.prison_id).catch(() => null);
-          setManagedPrison(detailRes?.data?.success ? detailRes.data.data : authPrison);
-        }
 
       } else if (tab === 'incidents') {
         const res = await officerApi.getIncidents();
@@ -594,82 +570,6 @@ export default function OfficerDashboard() {
       setError('Cell management error: ' + msg);
     } finally {
       setSubmittingCell(false);
-    }
-  };
-
-  // Authorized Prison Facility Edit Handlers
-  const handleOpenEditPrisonModal = async () => {
-    const targetPrison = managedPrison || overview.institution;
-    if (!targetPrison?.prison_id) return;
-    setPrisonModalError('');
-    setPrisonForm({
-      prison_code: targetPrison.prison_code || '',
-      prison_name: targetPrison.prison_name || '',
-      prison_type: targetPrison.prison_type || 'Maximum Security',
-      address: targetPrison.address || '',
-      district: targetPrison.district || '',
-      contact_number: targetPrison.contact_number || '',
-      capacity: targetPrison.capacity ?? 1,
-      status: targetPrison.status || 'ACTIVE'
-    });
-    setShowPrisonModal(true);
-
-    try {
-      const res = await prisonApi.getById(targetPrison.prison_id);
-      if (res.data?.success && res.data.data) {
-        const p = res.data.data;
-        setManagedPrison(p);
-        setPrisonForm({
-          prison_code: p.prison_code || '',
-          prison_name: p.prison_name || '',
-          prison_type: p.prison_type || 'Maximum Security',
-          address: p.address || '',
-          district: p.district || '',
-          contact_number: p.contact_number || '',
-          capacity: p.capacity ?? 1,
-          status: p.status || 'ACTIVE'
-        });
-      }
-    } catch (err) {
-      setPrisonModalError(err.message || 'Failed to load facility details.');
-    }
-  };
-
-  const handleSubmitPrisonUpdate = async (e) => {
-    e.preventDefault();
-    const targetPrisonId = managedPrison?.prison_id || overview.institution?.prison_id;
-    if (!targetPrisonId) return;
-
-    setPrisonModalError('');
-    setError('');
-    const parsedCapacity = Number(prisonForm.capacity);
-    if (!Number.isInteger(parsedCapacity) || parsedCapacity < 1) {
-      setPrisonModalError('Maximum capacity must be a positive whole number of at least 1.');
-      return;
-    }
-
-    setSubmittingPrison(true);
-    try {
-      const res = await prisonApi.update(targetPrisonId, {
-        prison_code: prisonForm.prison_code,
-        prison_name: prisonForm.prison_name.trim(),
-        prison_type: prisonForm.prison_type.trim(),
-        address: prisonForm.address.trim(),
-        district: prisonForm.district.trim(),
-        contact_number: prisonForm.contact_number.trim() || null,
-        capacity: parsedCapacity,
-        status: prisonForm.status
-      });
-
-      if (res.data?.success) {
-        setSuccess(`Facility "${prisonForm.prison_name.trim()}" updated successfully.`);
-        setShowPrisonModal(false);
-        await Promise.all([fetchDashboardData(), fetchTabData('prison')]);
-      }
-    } catch (err) {
-      setPrisonModalError(err.message || 'Failed to update prison details.');
-    } finally {
-      setSubmittingPrison(false);
     }
   };
 
@@ -1007,7 +907,6 @@ export default function OfficerDashboard() {
         {[
           { key: 'overview', label: 'Operations Overview', icon: FileText },
           { key: 'prisoners', label: 'Prisoners Management', icon: Users },
-          { key: 'prison', label: 'Prison Management', icon: Shield },
           { key: 'cells', label: 'Cell & Accommodation', icon: Building2 },
           { key: 'incidents', label: 'Incidents & Discipline', icon: AlertTriangle },
           { key: 'transfers', label: 'Transfers Management', icon: ArrowRightLeft },
@@ -1387,119 +1286,6 @@ export default function OfficerDashboard() {
                   </div>
                 </div>
               )}
-            </div>
-          )}
-
-          {/* TAB: AUTHORIZED PRISON FACILITY MANAGEMENT */}
-          {activeTab === 'prison' && (
-            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-                <div>
-                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
-                    <Shield size={20} className="text-cyan-700" /> Authorized Prison Facility Information
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Assigned institutional details, occupancy metrics, and linked housing units for your authorized prison.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleOpenEditPrisonModal}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold transition-colors"
-                >
-                  <Pencil size={14} /> Edit Facility Details
-                </button>
-              </div>
-
-              {(() => {
-                const p = managedPrison || overview.institution;
-                if (!p) {
-                  return <LoadingSpinner text="Loading authorized facility..." />;
-                }
-                return (
-                  <div className="space-y-6">
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                      <div className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD]">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Prison Code &amp; ID</div>
-                        <div className="text-sm font-mono font-bold text-[#12304A] mt-1">{p.prison_code}</div>
-                        <div className="text-[11px] font-mono text-[#667085]">{p.prison_id}</div>
-                      </div>
-                      <div className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD]">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Prison Name &amp; Type</div>
-                        <div className="text-sm font-bold text-[#12304A] mt-1">{p.prison_name}</div>
-                        <div className="text-[11px] text-[#667085]">{p.prison_type}</div>
-                      </div>
-                      <div className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD]">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Active Occupancy</div>
-                        <div className="text-sm font-bold text-[#12304A] mt-1">
-                          {p.currentOccupancy ?? stats.totalPrisoners ?? 0} / {p.capacity ?? 0} Inmates
-                        </div>
-                        <div className="text-[11px] text-[#667085]">
-                          {p.availableCapacity ?? Math.max(0, (p.capacity || 0) - (p.currentOccupancy ?? stats.totalPrisoners ?? 0))} available capacity
-                        </div>
-                      </div>
-                      <div className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD]">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Operational Status</div>
-                        <div className="mt-1">
-                          <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                            p.status === 'ACTIVE'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : p.status === 'INACTIVE'
-                                ? 'bg-amber-50 text-amber-700'
-                                : 'bg-red-50 text-red-700'
-                          }`}>
-                            {p.status || 'ACTIVE'}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-[#667085] mt-1">{p.cellCount ?? cells.length} registered cells</div>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9]/60 text-xs">
-                      <div>
-                        <span className="text-[#667085] font-semibold">District</span>
-                        <div className="font-bold text-[#12304A] mt-0.5">{p.district || '—'}</div>
-                      </div>
-                      <div>
-                        <span className="text-[#667085] font-semibold">Street Address</span>
-                        <div className="font-bold text-[#12304A] mt-0.5">{p.address || '—'}</div>
-                      </div>
-                      <div>
-                        <span className="text-[#667085] font-semibold">Contact Number</span>
-                        <div className="font-bold font-mono text-[#12304A] mt-0.5">{p.contact_number || 'Not recorded'}</div>
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-3">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#667085]">
-                          Linked Accommodation Cells ({(p.cells || cells).length})
-                        </h3>
-                        <button
-                          type="button"
-                          onClick={() => switchTab('cells')}
-                          className="text-xs font-semibold text-[#1E5A7A] hover:underline"
-                        >
-                          Manage Cells &rarr;
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {(p.cells || cells).map((c) => (
-                          <div key={c.cell_id} className="p-3 rounded-xl border border-[#E2E8F0] bg-[#FAFCFD] text-xs">
-                            <div className="flex items-center justify-between font-bold text-[#12304A]">
-                              <span>{c.block} &middot; {c.cell_number}</span>
-                              <span className="text-[10px] font-mono text-[#667085]">{c.status}</span>
-                            </div>
-                            <div className="text-[11px] text-[#667085] mt-1">
-                              Floor {c.floor} &middot; {c.cell_type} &middot; {c.currentOccupants || 0}/{c.capacity} occupied
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
             </div>
           )}
 
@@ -2864,22 +2650,13 @@ export default function OfficerDashboard() {
 
             <form onSubmit={handleSubmitCell} className="space-y-3.5 text-xs">
               <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Prison *</label>
-                <select
-                  required
-                  value={cellForm.prison_id || overview.institution?.prison_id || ''}
-                  onChange={(e) => setCellForm({ ...cellForm, prison_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-[#F4F7F9] text-[#12304A] font-medium"
-                >
-                  {(overview.authorizedPrisons?.length
-                    ? overview.authorizedPrisons
-                    : (overview.institution ? [overview.institution] : [])
-                  ).map((p) => (
-                    <option key={p.prison_id} value={p.prison_id}>
-                      {p.prison_name} ({p.prison_code || p.prison_id})
-                    </option>
-                  ))}
-                </select>
+                <label className="block font-semibold text-[#12304A] mb-1">Assigned Prison Facility</label>
+                <div className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-[#F4F7F9] text-[#12304A] font-medium flex items-center justify-between">
+                  <span>
+                    {overview.institution?.prison_name || 'Assigned Facility'} ({overview.institution?.prison_code || overview.institution?.prison_id || 'PRN001'})
+                  </span>
+                  <span className="text-[10px] font-mono text-[#667085]">Locked to Officer Assignment</span>
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-3">
@@ -3015,153 +2792,6 @@ export default function OfficerDashboard() {
                   className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-bold disabled:opacity-50"
                 >
                   {submittingCell ? 'Saving...' : (editingCellId ? 'Save Cell Changes' : 'Add Cell')}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 12. MODAL: EDIT AUTHORIZED PRISON FACILITY */}
-      {showPrisonModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
-              <h3 className="text-base font-bold text-[#12304A] flex items-center gap-2">
-                <Shield size={18} className="text-[#1E5A7A]" />
-                Edit Authorized Prison Facility
-              </h3>
-              <button onClick={() => setShowPrisonModal(false)} className="text-[#667085] hover:text-[#12304A]">
-                <X size={20} />
-              </button>
-            </div>
-
-            {prisonModalError && (
-              <div className="mb-3.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-                <AlertCircle size={15} className="flex-shrink-0" />
-                <span>{prisonModalError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSubmitPrisonUpdate} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Prison Code (Read-Only)</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={prisonForm.prison_code}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono bg-[#F4F7F9] text-[#475569]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Prison Type *</label>
-                  <select
-                    required
-                    value={prisonForm.prison_type}
-                    onChange={(e) => setPrisonForm({ ...prisonForm, prison_type: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
-                  >
-                    <option value="Maximum Security">Maximum Security</option>
-                    <option value="Remand Prison">Remand Prison</option>
-                    <option value="Closed Prison">Closed Prison</option>
-                    <option value="General Medium Custody">General Medium Custody</option>
-                    <option value="Open Prison Camp">Open Prison Camp</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Prison Name *</label>
-                <input
-                  type="text"
-                  required
-                  maxLength={150}
-                  value={prisonForm.prison_name}
-                  onChange={(e) => setPrisonForm({ ...prisonForm, prison_name: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">District *</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={100}
-                    value={prisonForm.district}
-                    onChange={(e) => setPrisonForm({ ...prisonForm, district: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Contact Number</label>
-                  <input
-                    type="text"
-                    maxLength={20}
-                    value={prisonForm.contact_number}
-                    onChange={(e) => setPrisonForm({ ...prisonForm, contact_number: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
-                    placeholder="e.g. +94 11 269 5211"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Address *</label>
-                <input
-                  type="text"
-                  required
-                  maxLength={255}
-                  value={prisonForm.address}
-                  onChange={(e) => setPrisonForm({ ...prisonForm, address: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Maximum Capacity *</label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    max={50000}
-                    value={prisonForm.capacity}
-                    onChange={(e) => setPrisonForm({ ...prisonForm, capacity: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Operational Status *</label>
-                  <select
-                    required
-                    value={prisonForm.status}
-                    onChange={(e) => setPrisonForm({ ...prisonForm, status: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
-                  >
-                    <option value="ACTIVE">ACTIVE</option>
-                    <option value="INACTIVE">INACTIVE</option>
-                    <option value="CLOSED">CLOSED</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPrisonModal(false)}
-                  className="px-3 py-2 rounded-lg border border-[#D9E2E8] text-[#667085] hover:bg-slate-50 font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingPrison}
-                  className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-bold disabled:opacity-50"
-                >
-                  {submittingPrison ? 'Saving...' : 'Save Facility Changes'}
                 </button>
               </div>
             </form>

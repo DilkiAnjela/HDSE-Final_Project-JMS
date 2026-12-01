@@ -98,9 +98,37 @@ async function updatePrison(req, res, next) {
   }
 }
 
+/**
+ * GET /api/prisons/cells (SYSTEM_ADMIN only)
+ * Returns all prisons alongside their grouped cells and system-wide cell summary metrics.
+ */
+async function getAllCellsByPrison(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const { prisonId, search, status, security_level } = req.query;
+
+    const result = await prisonService.listAllCellsByPrison({
+      authUser,
+      prisonId,
+      search,
+      status,
+      securityLevel: security_level
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: result.prisons,
+      summary: result.summary
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getPrisons,
   getPrisonById,
   createPrison,
-  updatePrison
+  updatePrison,
+  getAllCellsByPrison
 };

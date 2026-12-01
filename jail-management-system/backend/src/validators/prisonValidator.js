@@ -60,8 +60,16 @@ const updatePrisonSchema = createPrisonSchema.extend({
   )
 });
 
+const listPrisonCellsQuerySchema = z.object({
+  prisonId: z.string().trim().max(30).optional(),
+  search: z.string().max(100, 'Search term too long').optional(),
+  status: z.enum(['AVAILABLE', 'FULL', 'MAINTENANCE', 'UNAVAILABLE', '']).optional(),
+  security_level: z.enum(['LOW', 'MEDIUM', 'HIGH', 'MAXIMUM', '']).optional()
+});
+
 module.exports = {
   listPrisonsQuerySchema,
+  listPrisonCellsQuerySchema,
   createPrisonSchema,
   updatePrisonSchema
 };

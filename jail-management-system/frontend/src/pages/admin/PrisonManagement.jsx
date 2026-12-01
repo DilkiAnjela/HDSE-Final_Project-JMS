@@ -5,7 +5,7 @@ import StatusBadge from '../../components/common/StatusBadge';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import {
   Building2, Plus, Search, Edit2, Eye, X,
-  AlertCircle, CheckCircle2, MapPin, Phone, Users, ChevronLeft, ChevronRight
+  AlertCircle, CheckCircle2, MapPin, ChevronLeft, ChevronRight, Layers, RefreshCw
 } from 'lucide-react';
 
 const PRISON_TYPE_OPTIONS = [
@@ -17,6 +17,66 @@ const PRISON_TYPE_OPTIONS = [
 ];
 
 const PRISON_STATUS_OPTIONS = ['ACTIVE', 'INACTIVE', 'CLOSED'];
+const CELL_STATUS_OPTIONS = ['AVAILABLE', 'FULL', 'MAINTENANCE', 'UNAVAILABLE'];
+const CELL_SECURITY_OPTIONS = ['LOW', 'MEDIUM', 'HIGH', 'MAXIMUM'];
+
+function CellsInventoryTable({ cells }) {
+  if (!cells?.length) {
+    return (
+      <p className="text-xs text-[#667085] py-5 text-center border border-dashed border-[#D9E2E8] rounded-xl bg-[#FAFCFD]">
+        No cells currently registered under this prison facility.
+      </p>
+    );
+  }
+
+  return (
+    <div className="overflow-x-auto border border-[#D9E2E8] rounded-xl">
+      <table className="w-full text-left text-xs">
+        <thead className="bg-[#F4F7F9] border-b border-[#D9E2E8] text-[11px] uppercase text-[#667085] font-semibold">
+          <tr>
+            <th className="py-2.5 px-3">Cell ID</th>
+            <th className="py-2.5 px-3">Cell Number</th>
+            <th className="py-2.5 px-3">Block</th>
+            <th className="py-2.5 px-3">Floor</th>
+            <th className="py-2.5 px-3">Cell Type</th>
+            <th className="py-2.5 px-3 text-right">Capacity</th>
+            <th className="py-2.5 px-3 text-right">Occupancy</th>
+            <th className="py-2.5 px-3 text-right">Available</th>
+            <th className="py-2.5 px-3">Security Level</th>
+            <th className="py-2.5 px-3">Status</th>
+            <th className="py-2.5 px-3">Remarks</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[#F4F7F9]">
+          {cells.map((c) => {
+            const avail = c.availableCapacity ?? Math.max(0, Number(c.capacity || 0) - Number(c.currentOccupants || 0));
+            return (
+              <tr key={c.cell_id} className="hover:bg-[#FAFCFD]">
+                <td className="py-2.5 px-3 font-mono font-semibold text-[#12304A]">{c.cell_id}</td>
+                <td className="py-2.5 px-3 font-mono font-bold text-[#12304A]">{c.cell_number}</td>
+                <td className="py-2.5 px-3 text-[#1F2933]">{c.block}</td>
+                <td className="py-2.5 px-3 text-[#1F2933]">{c.floor}</td>
+                <td className="py-2.5 px-3 text-[#475569]">{c.cell_type}</td>
+                <td className="py-2.5 px-3 text-right font-semibold text-[#12304A]">{c.capacity}</td>
+                <td className="py-2.5 px-3 text-right font-semibold text-[#12304A]">{c.currentOccupants ?? 0}</td>
+                <td className="py-2.5 px-3 text-right font-semibold text-emerald-700">{avail}</td>
+                <td className="py-2.5 px-3">
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-[#12304A] text-[10px] font-bold">
+                    {c.security_level}
+                  </span>
+                </td>
+                <td className="py-2.5 px-3"><StatusBadge status={c.status} /></td>
+                <td className="py-2.5 px-3 text-[#667085] max-w-[180px] truncate" title={c.remarks || ''}>
+                  {c.remarks || '—'}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 function createInitialPrisonForm() {
   return {
@@ -52,6 +112,22 @@ export default function PrisonManagement() {
   const [selectedPrisonDetail, setSelectedPrisonDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
+  // Admin Cross-Prison Cell Monitoring State ("All Cells by Prison" view)
+  const [viewMode, setViewMode] = useState('prisons'); // 'prisons' | 'cells'
+  const [groupedPrisons, setGroupedPrisons] = useState([]);
+  const [cellSummary, setCellSummary] = useState({
+    totalPrisons: 0,
+    totalCells: 0,
+    totalCellCapacity: 0,
+    totalCellOccupancy: 0,
+    totalCellAvailable: 0
+  });
+  const [cellSearch, setCellSearch] = useState('');
+  const [cellPrisonFilter, setCellPrisonFilter] = useState('');
+  const [cellStatusFilter, setCellStatusFilter] = useState('');
+  const [cellSecurityFilter, setCellSecurityFilter] = useState('');
+  const [loadingCellsView, setLoadingCellsView] = useState(false);
+
   const fetchPrisons = useCallback(async (page = 1) => {
     setLoading(true);
     setError('');
@@ -74,9 +150,36 @@ export default function PrisonManagement() {
     }
   }, [search, statusFilter, typeFilter]);
 
+  const fetchCellsByPrison = useCallback(async () => {
+    setLoadingCellsView(true);
+    setError('');
+    try {
+      const res = await prisonApi.getAllCellsByPrison({
+        prisonId: cellPrisonFilter || undefined,
+        search: cellSearch.trim() || undefined,
+        status: cellStatusFilter || undefined,
+        security_level: cellSecurityFilter || undefined
+      });
+      if (res.data?.success) {
+        setGroupedPrisons(res.data.data || []);
+        if (res.data.summary) setCellSummary(res.data.summary);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to load cross-prison cell inventory.');
+    } finally {
+      setLoadingCellsView(false);
+    }
+  }, [cellPrisonFilter, cellSearch, cellStatusFilter, cellSecurityFilter]);
+
   useEffect(() => {
     fetchPrisons(1);
   }, [fetchPrisons]);
+
+  useEffect(() => {
+    if (viewMode === 'cells') {
+      fetchCellsByPrison();
+    }
+  }, [viewMode, fetchCellsByPrison]);
 
   const handleOpenAdd = () => {
     setEditingPrisonId(null);
@@ -172,6 +275,9 @@ export default function PrisonManagement() {
         setShowModal(false);
         setEditingPrisonId(null);
         await fetchPrisons(pagination.page);
+        if (viewMode === 'cells') {
+          await fetchCellsByPrison();
+        }
       }
     } catch (err) {
       setModalError(err.message || 'Failed to save prison facility.');
@@ -220,7 +326,35 @@ export default function PrisonManagement() {
         </div>
       )}
 
-      {/* Search & Filter Bar */}
+      {/* View Mode Switcher */}
+      <div className="border-b border-[#D9E2E8] mb-6 flex items-center gap-6">
+        <button
+          type="button"
+          onClick={() => setViewMode('prisons')}
+          className={`inline-flex items-center gap-2 py-2.5 border-b-2 text-sm font-semibold transition-colors ${
+            viewMode === 'prisons'
+              ? 'border-[#12304A] text-[#12304A]'
+              : 'border-transparent text-[#667085] hover:text-[#12304A]'
+          }`}
+        >
+          <Building2 size={16} /> Prisons Directory
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('cells')}
+          className={`inline-flex items-center gap-2 py-2.5 border-b-2 text-sm font-semibold transition-colors ${
+            viewMode === 'cells'
+              ? 'border-[#12304A] text-[#12304A]'
+              : 'border-transparent text-[#667085] hover:text-[#12304A]'
+          }`}
+        >
+          <Layers size={16} /> All Cells by Prison
+        </button>
+      </div>
+
+      {viewMode === 'prisons' ? (
+        <>
+          {/* Search & Filter Bar */}
       <div className="bg-white rounded-xl border border-[#D9E2E8] p-4 mb-6 shadow-sm">
         <div className="flex flex-col md:flex-row gap-3">
           <div className="flex-1 relative">
@@ -365,6 +499,137 @@ export default function PrisonManagement() {
           </div>
         )}
       </div>
+        </>
+      ) : (
+        <div className="space-y-6">
+          {/* Cross-Prison Cell Summary Cards */}
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+            <div className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm">
+              <div className="text-[11px] uppercase font-semibold text-[#667085]">Prisons Shown</div>
+              <div className="text-xl font-bold text-[#12304A] mt-1">{cellSummary.totalPrisons}</div>
+            </div>
+            <div className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm">
+              <div className="text-[11px] uppercase font-semibold text-[#667085]">Registered Cells</div>
+              <div className="text-xl font-bold text-[#12304A] mt-1">{cellSummary.totalCells}</div>
+            </div>
+            <div className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm">
+              <div className="text-[11px] uppercase font-semibold text-[#667085]">Total Cell Capacity</div>
+              <div className="text-xl font-bold text-[#12304A] mt-1">{cellSummary.totalCellCapacity}</div>
+            </div>
+            <div className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm">
+              <div className="text-[11px] uppercase font-semibold text-[#667085]">Current Occupancy</div>
+              <div className="text-xl font-bold text-[#1E5A7A] mt-1">{cellSummary.totalCellOccupancy}</div>
+            </div>
+            <div className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm">
+              <div className="text-[11px] uppercase font-semibold text-[#667085]">Available Spaces</div>
+              <div className="text-xl font-bold text-emerald-700 mt-1">{cellSummary.totalCellAvailable}</div>
+            </div>
+          </div>
+
+          {/* Cell Monitoring Filters */}
+          <div className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm">
+            <div className="flex flex-col md:flex-row gap-3">
+              <div className="flex-1 relative">
+                <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
+                <input
+                  type="text"
+                  value={cellSearch}
+                  onChange={(e) => setCellSearch(e.target.value)}
+                  placeholder="Search by cell ID, cell number, block, type, remarks, or prison..."
+                  className="w-full pl-10 pr-3.5 py-2 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] focus:border-[#6FB8C8]"
+                />
+              </div>
+              <select
+                value={cellPrisonFilter}
+                onChange={(e) => setCellPrisonFilter(e.target.value)}
+                className="px-3.5 py-2 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#1F2933]"
+              >
+                <option value="">All Prisons</option>
+                {prisons.map((p) => (
+                  <option key={p.prison_id} value={p.prison_id}>
+                    {p.prison_name} ({p.prison_code})
+                  </option>
+                ))}
+              </select>
+              <select
+                value={cellSecurityFilter}
+                onChange={(e) => setCellSecurityFilter(e.target.value)}
+                className="px-3.5 py-2 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#1F2933]"
+              >
+                <option value="">All Security Levels</option>
+                {CELL_SECURITY_OPTIONS.map((lvl) => (
+                  <option key={lvl} value={lvl}>{lvl}</option>
+                ))}
+              </select>
+              <select
+                value={cellStatusFilter}
+                onChange={(e) => setCellStatusFilter(e.target.value)}
+                className="px-3.5 py-2 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#1F2933]"
+              >
+                <option value="">All Cell Statuses</option>
+                {CELL_STATUS_OPTIONS.map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={fetchCellsByPrison}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D9E2E8] text-xs font-semibold text-[#12304A] hover:bg-[#F4F7F9]"
+              >
+                <RefreshCw size={14} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {/* Prisons & Grouped Cells */}
+          {loadingCellsView ? (
+            <div className="bg-white rounded-xl border border-[#D9E2E8] p-10">
+              <LoadingSpinner text="Loading cells across all prison facilities..." />
+            </div>
+          ) : groupedPrisons.length === 0 ? (
+            <div className="bg-white rounded-xl border border-[#D9E2E8] p-10 text-center text-sm text-[#667085]">
+              No prisons or cells match the current filter criteria.
+            </div>
+          ) : (
+            groupedPrisons.map((prison) => (
+              <div key={prison.prison_id} className="bg-white rounded-xl border border-[#D9E2E8] p-5 shadow-sm">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 mb-4 border-b border-[#E2E8F0]">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-bold text-[#12304A]">{prison.prison_name}</h3>
+                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-[#F4F7F9] border border-[#D9E2E8] text-[#12304A]">
+                        {prison.prison_code} &middot; {prison.prison_id}
+                      </span>
+                      <StatusBadge status={prison.status} />
+                    </div>
+                    <p className="text-xs text-[#667085] mt-1">
+                      {prison.prison_type} &middot; {prison.district} &middot; {prison.cellCount} cell(s) &middot; Cell Occupancy: {prison.totalCellOccupants}/{prison.totalCellCapacity} ({prison.totalCellAvailable} spaces available)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenDetails(prison.prison_id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D9E2E8] text-xs font-semibold text-[#12304A] hover:bg-[#F4F7F9]"
+                    >
+                      <Eye size={13} /> Open Prison Details
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEdit(prison)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#12304A]/5 hover:bg-[#12304A] hover:text-white text-[#12304A] text-xs font-semibold transition-colors"
+                    >
+                      <Edit2 size={13} /> Edit Prison
+                    </button>
+                  </div>
+                </div>
+
+                <CellsInventoryTable cells={prison.cells} />
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       {/* Add / Edit Prison Modal */}
       {showModal && (
@@ -522,7 +787,7 @@ export default function PrisonManagement() {
       {/* Prison Details & Linked Cells Modal */}
       {selectedPrisonDetail && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
+          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-5xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
               <div>
                 <h3 className="text-base font-bold text-[#12304A]">{selectedPrisonDetail.prison_name}</h3>
@@ -539,17 +804,23 @@ export default function PrisonManagement() {
               <LoadingSpinner text="Loading facility cells..." />
             ) : (
               <>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-[#F4F7F9] border border-[#D9E2E8] text-xs mb-5">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-4 rounded-xl bg-[#F4F7F9] border border-[#D9E2E8] text-xs mb-5">
                   <div>
                     <span className="text-[#667085]">District:</span>
                     <div className="font-bold text-[#12304A]">{selectedPrisonDetail.district}</div>
                   </div>
                   <div>
-                    <span className="text-[#667085]">Contact:</span>
-                    <div className="font-bold text-[#12304A]">{selectedPrisonDetail.contact_number || '—'}</div>
+                    <span className="text-[#667085]">Address:</span>
+                    <div className="font-bold text-[#12304A] truncate" title={selectedPrisonDetail.address}>
+                      {selectedPrisonDetail.address}
+                    </div>
                   </div>
                   <div>
-                    <span className="text-[#667085]">Occupancy:</span>
+                    <span className="text-[#667085]">Contact:</span>
+                    <div className="font-bold font-mono text-[#12304A]">{selectedPrisonDetail.contact_number || '—'}</div>
+                  </div>
+                  <div>
+                    <span className="text-[#667085]">Prison Occupancy:</span>
                     <div className="font-bold text-[#12304A]">
                       {selectedPrisonDetail.currentOccupancy} / {selectedPrisonDetail.capacity} ({selectedPrisonDetail.availableCapacity} free)
                     </div>
@@ -561,27 +832,9 @@ export default function PrisonManagement() {
                 </div>
 
                 <h4 className="text-xs font-bold uppercase tracking-wider text-[#667085] mb-2">
-                  Linked Cells ({selectedPrisonDetail.cells?.length || 0})
+                  Linked Accommodation Cells ({selectedPrisonDetail.cells?.length || 0})
                 </h4>
-                {!selectedPrisonDetail.cells?.length ? (
-                  <p className="text-xs text-[#667085] py-4 text-center border border-dashed border-[#D9E2E8] rounded-xl">
-                    No cells currently registered under this prison facility.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto">
-                    {selectedPrisonDetail.cells.map((c) => (
-                      <div key={c.cell_id} className="p-3 rounded-lg border border-[#E2E8F0] bg-[#FAFCFD] text-xs">
-                        <div className="flex items-center justify-between font-bold text-[#12304A]">
-                          <span>{c.block} &middot; {c.cell_number}</span>
-                          <span className="text-[10px] font-mono text-[#667085]">{c.status}</span>
-                        </div>
-                        <div className="text-[11px] text-[#667085] mt-1">
-                          Floor {c.floor} &middot; {c.cell_type} &middot; {c.currentOccupants || 0}/{c.capacity} occupied
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <CellsInventoryTable cells={selectedPrisonDetail.cells} />
               </>
             )}
           </div>

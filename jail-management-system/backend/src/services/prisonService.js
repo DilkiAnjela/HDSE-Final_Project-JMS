@@ -2,13 +2,17 @@
 
 const pool = require('../config/database');
 const { generateNextCode } = require('./idGeneratorService');
-const { resolveOfficerPrisonId } = require('./officerService');
 const { logAuditEvent } = require('./auditService');
 const AppError = require('../utils/AppError');
 
+function assertSystemAdmin(authUser) {
+  if (!authUser || authUser.role !== 'SYSTEM_ADMIN') {
+    throw AppError.forbidden('Only System Administrators are authorized to access prison master records.');
+  }
+}
+
 /**
- * Resolves prison list scoped by authenticated user's role & facility assignment.
- * SYSTEM_ADMIN sees all prisons; PRISON_OFFICER sees only their assigned prison.
+ * Lists all registered prisons with live occupancy and cell count metrics (SYSTEM_ADMIN only).
  */
 async function listPrisons({
   authUser,
@@ -19,18 +23,14 @@ async function listPrisons({
   page = 1,
   limit = 20
 }) {
+  assertSystemAdmin(authUser);
+
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
   const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const offset = (pageNum - 1) * pageSize;
 
   const whereClauses = ['1=1'];
   const params = [];
-
-  if (authUser.role === 'PRISON_OFFICER') {
-    const authorizedPrisonId = await resolveOfficerPrisonId(authUser.staffId);
-    whereClauses.push('p.prison_id = ?');
-    params.push(authorizedPrisonId);
-  }
 
   if (search && search.trim()) {
     const term = `%${search.trim()}%`;
@@ -100,15 +100,10 @@ async function listPrisons({
 }
 
 /**
- * Retrieves a single prison record along with its live occupancy and cells.
+ * Retrieves a single prison record along with its live occupancy and linked cells (SYSTEM_ADMIN only).
  */
 async function getPrisonById({ prisonId, authUser }) {
-  if (authUser.role === 'PRISON_OFFICER') {
-    const authorizedPrisonId = await resolveOfficerPrisonId(authUser.staffId);
-    if (prisonId !== authorizedPrisonId) {
-      throw AppError.forbidden('You are not authorized to access records for another prison.');
-    }
-  }
+  assertSystemAdmin(authUser);
 
   const [rows] = await pool.query(
     `SELECT
@@ -135,12 +130,13 @@ async function getPrisonById({ prisonId, authUser }) {
     `SELECT
        c.cell_id, c.prison_id, c.block, c.floor, c.cell_number, c.cell_type,
        c.capacity, c.security_level, c.status, c.remarks,
-       COUNT(ca.assignment_id) AS currentOccupants
+       COUNT(ca.assignment_id) AS currentOccupants,
+       GREATEST(0, c.capacity - COUNT(ca.assignment_id)) AS availableCapacity
      FROM cell c
      LEFT JOIN cell_assignment ca ON c.cell_id = ca.cell_id AND ca.status = 'ACTIVE'
      WHERE c.prison_id = ?
      GROUP BY c.cell_id
-     ORDER BY c.block, c.cell_number`,
+     ORDER BY c.block, c.floor, c.cell_number`,
     [prisonId]
   );
 
@@ -151,7 +147,137 @@ async function getPrisonById({ prisonId, authUser }) {
     currentOccupancy: Number(prison.currentOccupancy || 0),
     availableCapacity: Number(prison.availableCapacity || 0),
     cellCount: Number(prison.cellCount || 0),
-    cells
+    cells: cells.map(c => ({
+      ...c,
+      floor: Number(c.floor),
+      capacity: Number(c.capacity),
+      currentOccupants: Number(c.currentOccupants || 0),
+      availableCapacity: Number(c.availableCapacity || 0)
+    }))
+  };
+}
+
+/**
+ * Lists all prisons alongside their grouped cells and real-time cell occupancy metrics (SYSTEM_ADMIN only).
+ */
+async function listAllCellsByPrison({
+  authUser,
+  prisonId = '',
+  search = '',
+  status = '',
+  securityLevel = ''
+}) {
+  assertSystemAdmin(authUser);
+
+  const prisonWhere = ['1=1'];
+  const prisonParams = [];
+  if (prisonId && prisonId.trim()) {
+    prisonWhere.push('p.prison_id = ?');
+    prisonParams.push(prisonId.trim());
+  }
+
+  const [prisonRows] = await pool.query(
+    `SELECT
+       p.prison_id, p.prison_code, p.prison_name, p.prison_type, p.district, p.capacity, p.status,
+       (SELECT COUNT(*) FROM inmate i WHERE i.prison_id = p.prison_id AND i.inmate_status = 'ACTIVE') AS currentOccupancy,
+       GREATEST(0, p.capacity - (SELECT COUNT(*) FROM inmate i WHERE i.prison_id = p.prison_id AND i.inmate_status = 'ACTIVE')) AS availableCapacity
+     FROM prison p
+     WHERE ${prisonWhere.join(' AND ')}
+     ORDER BY p.prison_id ASC`,
+    prisonParams
+  );
+
+  const cellWhere = ['1=1'];
+  const cellParams = [];
+
+  if (prisonId && prisonId.trim()) {
+    cellWhere.push('c.prison_id = ?');
+    cellParams.push(prisonId.trim());
+  }
+  if (status && status.trim()) {
+    cellWhere.push('c.status = ?');
+    cellParams.push(status.trim().toUpperCase());
+  }
+  if (securityLevel && securityLevel.trim()) {
+    cellWhere.push('c.security_level = ?');
+    cellParams.push(securityLevel.trim().toUpperCase());
+  }
+  if (search && search.trim()) {
+    const term = `%${search.trim()}%`;
+    cellWhere.push('(c.cell_id LIKE ? OR c.cell_number LIKE ? OR c.block LIKE ? OR c.cell_type LIKE ? OR COALESCE(c.remarks, \'\') LIKE ? OR p.prison_name LIKE ? OR p.prison_code LIKE ?)');
+    cellParams.push(term, term, term, term, term, term, term);
+  }
+
+  const [cellRows] = await pool.query(
+    `SELECT
+       c.cell_id, c.prison_id, c.block, c.floor, c.cell_number, c.cell_type,
+       c.capacity, c.security_level, c.status, c.remarks,
+       COUNT(ca.assignment_id) AS currentOccupants,
+       GREATEST(0, c.capacity - COUNT(ca.assignment_id)) AS availableCapacity
+     FROM cell c
+     JOIN prison p ON c.prison_id = p.prison_id
+     LEFT JOIN cell_assignment ca ON c.cell_id = ca.cell_id AND ca.status = 'ACTIVE'
+     WHERE ${cellWhere.join(' AND ')}
+     GROUP BY c.cell_id
+     ORDER BY c.prison_id ASC, c.block ASC, c.floor ASC, c.cell_number ASC`,
+    cellParams
+  );
+
+  const cellsByPrisonMap = new Map();
+  let totalCellCapacity = 0;
+  let totalCellOccupancy = 0;
+
+  for (const rawCell of cellRows) {
+    const cell = {
+      ...rawCell,
+      floor: Number(rawCell.floor),
+      capacity: Number(rawCell.capacity),
+      currentOccupants: Number(rawCell.currentOccupants || 0),
+      availableCapacity: Number(rawCell.availableCapacity || 0)
+    };
+    totalCellCapacity += cell.capacity;
+    totalCellOccupancy += cell.currentOccupants;
+
+    if (!cellsByPrisonMap.has(cell.prison_id)) {
+      cellsByPrisonMap.set(cell.prison_id, []);
+    }
+    cellsByPrisonMap.get(cell.prison_id).push(cell);
+  }
+
+  const hasCellFilter = Boolean(
+    (status && status.trim()) ||
+    (securityLevel && securityLevel.trim()) ||
+    (search && search.trim())
+  );
+
+  const prisons = prisonRows
+    .map((p) => {
+      const prisonCells = cellsByPrisonMap.get(p.prison_id) || [];
+      const cellCapacitySum = prisonCells.reduce((acc, c) => acc + c.capacity, 0);
+      const cellOccupantsSum = prisonCells.reduce((acc, c) => acc + c.currentOccupants, 0);
+      return {
+        ...p,
+        capacity: Number(p.capacity),
+        currentOccupancy: Number(p.currentOccupancy || 0),
+        availableCapacity: Number(p.availableCapacity || 0),
+        cellCount: prisonCells.length,
+        totalCellCapacity: cellCapacitySum,
+        totalCellOccupants: cellOccupantsSum,
+        totalCellAvailable: Math.max(0, cellCapacitySum - cellOccupantsSum),
+        cells: prisonCells
+      };
+    })
+    .filter((p) => !hasCellFilter || p.cells.length > 0);
+
+  return {
+    prisons,
+    summary: {
+      totalPrisons: prisons.length,
+      totalCells: cellRows.length,
+      totalCellCapacity,
+      totalCellOccupancy,
+      totalCellAvailable: Math.max(0, totalCellCapacity - totalCellOccupancy)
+    }
   };
 }
 
@@ -159,6 +285,7 @@ async function getPrisonById({ prisonId, authUser }) {
  * Creates a new prison record (SYSTEM_ADMIN only).
  */
 async function createPrison({ prisonData, authUser, ipAddress, userAgent }) {
+  assertSystemAdmin(authUser);
   const connection = await pool.getConnection();
 
   try {
@@ -227,15 +354,10 @@ async function createPrison({ prisonData, authUser, ipAddress, userAgent }) {
 }
 
 /**
- * Updates an existing prison record (SYSTEM_ADMIN any prison; PRISON_OFFICER own assigned prison only).
+ * Updates an existing prison record (SYSTEM_ADMIN only).
  */
 async function updatePrison({ prisonId, prisonData, authUser, ipAddress, userAgent }) {
-  if (authUser.role === 'PRISON_OFFICER') {
-    const authorizedPrisonId = await resolveOfficerPrisonId(authUser.staffId);
-    if (prisonId !== authorizedPrisonId) {
-      throw AppError.forbidden('You are only authorized to update your assigned prison facility.');
-    }
-  }
+  assertSystemAdmin(authUser);
 
   const connection = await pool.getConnection();
   try {
@@ -344,6 +466,7 @@ async function updatePrison({ prisonId, prisonData, authUser, ipAddress, userAge
 module.exports = {
   listPrisons,
   getPrisonById,
+  listAllCellsByPrison,
   createPrison,
   updatePrison
 };
