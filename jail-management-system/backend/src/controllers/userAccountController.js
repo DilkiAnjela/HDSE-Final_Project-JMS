@@ -32,16 +32,30 @@ async function createAccount(req, res, next) {
 }
 
 /**
+ * GET /api/useraccounts/eligible-staff
+ */
+async function listEligibleStaff(req, res, next) {
+  try {
+    const { search, prison_id } = req.query;
+    const data = await userAccountService.listEligibleStaff({ search, prison_id });
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * GET /api/useraccounts
  */
 async function listAccounts(req, res, next) {
   try {
-    const { search, role, status, page, limit } = req.query;
+    const { search, role, status, prison_id, page, limit } = req.query;
 
     const result = await userAccountService.listUserAccounts({
       search,
       role,
       status,
+      prison_id,
       page,
       limit
     });
@@ -49,6 +63,7 @@ async function listAccounts(req, res, next) {
     return res.status(200).json({
       success: true,
       data: result.data,
+      summary: result.summary,
       pagination: result.pagination
     });
   } catch (error) {
@@ -174,12 +189,65 @@ async function resetMfa(req, res, next) {
   }
 }
 
+/**
+ * PUT / PATCH /api/useraccounts/:id
+ */
+async function updateAccount(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { username, role } = req.body;
+    const adminUser = req.session.authenticatedUser;
+    const ipAddress = req.ip || req.socket.remoteAddress;
+    const userAgent = req.headers['user-agent'];
+
+    const updated = await userAccountService.updateUserAccount(
+      id,
+      { username, role },
+      adminUser,
+      ipAddress,
+      userAgent
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: 'User account updated successfully.',
+      data: updated
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * POST /api/useraccounts/:id/initiate-password-reset
+ */
+async function initiatePasswordReset(req, res, next) {
+  try {
+    const { id } = req.params;
+    const adminUser = req.session.authenticatedUser;
+    const ipAddress = req.ip || req.socket.remoteAddress;
+    const userAgent = req.headers['user-agent'];
+
+    const result = await userAccountService.initiatePasswordResetByAdmin(id, adminUser, ipAddress, userAgent);
+
+    return res.status(200).json({
+      success: true,
+      message: result.message
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   createAccount,
+  listEligibleStaff,
   listAccounts,
   getAccountById,
+  updateAccount,
   updateRole,
   updateStatus,
   resendActivation,
-  resetMfa
+  resetMfa,
+  initiatePasswordReset
 };

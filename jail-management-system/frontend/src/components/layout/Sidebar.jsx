@@ -10,11 +10,13 @@ import {
 } from 'lucide-react';
 
 const adminLinks = [
-  { to: '/admin/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
-  { to: '/admin/staff', icon: Users, label: 'Staff Management' },
-  { to: '/admin/accounts', icon: UserCog, label: 'User Accounts' },
+  { section: 'Central Administration', to: '/admin/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/admin/prisons', icon: Building2, label: 'Prison Management' },
-  { to: '/reports', icon: BarChart3, label: 'Administrative Reports' },
+  { to: '/admin/staff', icon: Users, label: 'Staff Management' },
+  { to: '/admin/accounts', icon: UserCog, label: 'User Account Management' },
+  { to: '/admin/audit-logs', icon: ClipboardList, label: 'Audit Logs' },
+  { to: '/admin/security', icon: Shield, label: 'Security Monitoring' },
+  { section: 'Operations & Account', to: '/reports', icon: BarChart3, label: 'Administrative Reports' },
   { to: '/profile', icon: User, label: 'My Profile' },
   { to: '/security-settings', icon: Shield, label: 'Security Settings' },
 ];
@@ -129,19 +131,25 @@ export default function Sidebar({ isOpen, onClose }) {
             : location.pathname === link.to && !location.search;
 
           return (
-            <NavLink
-              key={link.to + link.label}
-              to={link.to}
-              onClick={onClose}
-              className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-all duration-150 ${
-                isCurrentActive
-                  ? 'bg-[#6FB8C8]/20 text-[#6FB8C8] font-semibold'
-                  : 'text-white/70 hover:bg-white/8 hover:text-white'
-              }`}
-            >
-              <link.icon size={16} />
-              <span className="truncate">{link.label}</span>
-            </NavLink>
+            <div key={link.to + link.label}>
+              {link.section && (
+                <div className="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-white/40">
+                  {link.section}
+                </div>
+              )}
+              <NavLink
+                to={link.to}
+                onClick={onClose}
+                className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-all duration-150 ${
+                  isCurrentActive
+                    ? 'bg-[#6FB8C8]/20 text-[#6FB8C8] font-semibold'
+                    : 'text-white/70 hover:bg-white/8 hover:text-white'
+                }`}
+              >
+                <link.icon size={16} />
+                <span className="truncate">{link.label}</span>
+              </NavLink>
+            </div>
           );
         })}
       </nav>

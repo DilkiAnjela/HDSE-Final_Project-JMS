@@ -78,10 +78,13 @@ export default function AdminDashboard() {
               <Plus size={16} /> Add Staff
             </Link>
             <Link to="/admin/accounts" className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#6FB8C8] text-white rounded-lg text-sm font-medium hover:bg-[#5AA0B0] transition-colors">
-              <UserPlus size={16} /> Create User Account
+              <UserPlus size={16} /> User Account Management
             </Link>
             <Link to="/admin/prisons" className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#1E5A7A] text-white rounded-lg text-sm font-medium hover:bg-[#12304A] transition-colors">
               <Building2 size={16} /> Prison &amp; Cell Monitoring
+            </Link>
+            <Link to="/admin/audit-logs" className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#D9E2EC] bg-white text-[#12304A] rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors">
+              <Activity size={16} /> Audit Logs
             </Link>
           </div>
 

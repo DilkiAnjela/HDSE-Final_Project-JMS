@@ -11,5 +11,8 @@ export const staffApi = {
     axiosClient.get(`/staff/${id}`),
 
   update: (id, data) =>
-    axiosClient.put(`/staff/${id}`, data)
+    axiosClient.put(`/staff/${id}`, data),
+
+  deactivate: (id) =>
+    axiosClient.patch(`/staff/${id}/deactivate`)
 };

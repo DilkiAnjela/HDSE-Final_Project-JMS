@@ -28,12 +28,12 @@ export default function StaffForm() {
     gender: 'MALE',
     designation: DESIGNATION_OPTIONS[3] || 'Prison Officer',
     department: DEPARTMENT_OPTIONS[1] || 'Operations',
-    prison_id: 'PRN001',
+    prison_id: '',
     phone: '',
     email: '',
     date_joined: new Date().toISOString().split('T')[0],
     status: 'ACTIVE',
-    // Account options
+    // Account options (unchecked by default — staff never automatically receive login accounts)
     createAccount: false,
     username: '',
     role: 'PRISON_OFFICER'
@@ -45,18 +45,28 @@ export default function StaffForm() {
   const [success, setSuccess] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [prisons, setPrisons] = useState([]);
+  const [loadingPrisons, setLoadingPrisons] = useState(true);
 
   useEffect(() => {
     let ignore = false;
-    prisonApi.getAll({ status: 'ACTIVE', limit: 100 })
+    setLoadingPrisons(true);
+    prisonApi.getAll({ limit: 100 })
       .then((res) => {
         if (!ignore && res.data?.success && Array.isArray(res.data.data)) {
-          setPrisons(res.data.data);
+          const loaded = res.data.data;
+          setPrisons(loaded);
+          if (!isEditMode && loaded.length > 0) {
+            const firstActive = loaded.find(p => p.status === 'ACTIVE') || loaded[0];
+            setFormData(prev => (prev.prison_id ? prev : { ...prev, prison_id: firstActive.prison_id }));
+          }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!ignore) setLoadingPrisons(false);
+      });
     return () => { ignore = true; };
-  }, []);
+  }, [isEditMode]);
 
   useEffect(() => {
     if (!isEditMode) return;
@@ -73,7 +83,7 @@ export default function StaffForm() {
             gender: s.gender,
             designation: s.designation,
             department: s.department,
-            prison_id: s.prison_id || 'PRN001',
+            prison_id: s.prison_id || '',
             phone: s.phone || '',
             email: s.email || '',
             date_joined: s.date_joined ? s.date_joined.split('T')[0] : '',
@@ -117,6 +127,7 @@ export default function StaffForm() {
     if (!formData.full_name?.trim()) errors.full_name = 'Full legal name is required.';
     if (!formData.NIC?.trim()) errors.NIC = 'National Identity Card (NIC) is required.';
     if (!formData.date_of_birth) errors.date_of_birth = 'Date of birth is required.';
+    if (!formData.prison_id) errors.prison_id = 'Please select the relevant prison facility.';
     if (formData.phone) {
       const phoneErr = validatePhone(formData.phone);
       if (phoneErr) errors.phone = phoneErr;
@@ -147,7 +158,7 @@ export default function StaffForm() {
           gender: formData.gender,
           designation: formData.designation,
           department: formData.department,
-          prison_id: formData.prison_id || 'PRN001',
+          prison_id: formData.prison_id || null,
           phone: formData.phone || null,
           email: formData.email || null,
           status: formData.status
@@ -163,7 +174,7 @@ export default function StaffForm() {
           gender: formData.gender,
           designation: formData.designation,
           department: formData.department,
-          prison_id: formData.prison_id || 'PRN001',
+          prison_id: formData.prison_id || null,
           phone: formData.phone || null,
           email: formData.email || null,
           date_joined: formData.date_joined,
@@ -362,29 +373,25 @@ export default function StaffForm() {
 
             <div>
               <label className="block text-xs font-semibold text-[#12304A] mb-1.5 uppercase tracking-wide">
-                Assigned Prison Facility *
+                Relevant Prison Facility *
               </label>
               <select
                 name="prison_id"
                 value={formData.prison_id}
                 onChange={handleChange}
-                className="w-full px-3.5 py-2.5 border border-[#D9E2E8] rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8]"
+                required
+                className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] ${fieldErrors.prison_id ? 'border-red-400' : 'border-[#D9E2E8]'}`}
               >
-                {prisons.length > 0 ? (
-                  prisons.map((p) => (
-                    <option key={p.prison_id} value={p.prison_id}>
-                      {p.prison_name} ({p.prison_code})
-                    </option>
-                  ))
-                ) : (
-                  <>
-                    <option value="PRN001">Welikada Maximum Security Prison</option>
-                    <option value="PRN002">Colombo Central Remand Prison</option>
-                    <option value="PRN003">Bogambara Correctional Facility</option>
-                    <option value="PRN004">Mahara Central Prison</option>
-                  </>
-                )}
+                <option value="">
+                  {loadingPrisons ? 'Loading prison facilities...' : '-- Select Relevant Prison --'}
+                </option>
+                {prisons.map((p) => (
+                  <option key={p.prison_id} value={p.prison_id}>
+                    {p.prison_name} ({p.prison_code}){p.status !== 'ACTIVE' ? ` [${p.status}]` : ''}
+                  </option>
+                ))}
               </select>
+              <FieldError error={fieldErrors.prison_id} />
             </div>
 
             <div>
@@ -451,78 +458,13 @@ export default function StaffForm() {
           </div>
         </div>
 
-        {/* Optional Account Creation Card (Only when adding) */}
+        {/* Access Policy Notice on Add */}
         {!isEditMode && (
-          <div className="bg-white rounded-xl border border-[#D9E2E8] p-6 shadow-sm">
-            <div className="flex items-center justify-between pb-3 border-b border-[#F4F7F9]">
-              <div className="flex items-center gap-2">
-                <ShieldCheck size={18} className="text-[#1E5A7A]" />
-                <h2 className="text-base font-semibold text-[#12304A]">
-                  System Access Credentials
-                </h2>
-              </div>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  name="createAccount"
-                  checked={formData.createAccount}
-                  onChange={handleChange}
-                  className="w-4 h-4 rounded text-[#12304A] focus:ring-[#6FB8C8]"
-                />
-                <span className="text-sm font-medium text-[#12304A]">Provision user account</span>
-              </label>
+          <div className="bg-[#6FB8C8]/10 border border-[#6FB8C8]/40 rounded-xl p-4 text-xs text-[#1E5A7A] flex items-start gap-2.5">
+            <Info size={17} className="mt-0.5 flex-shrink-0 text-[#12304A]" />
+            <div>
+              <span className="font-bold text-[#12304A]">System Access Policy:</span> Registering an employee creates only their official staff profile. Login credentials are never created automatically — use <strong>Create System Account</strong> in Staff Management or User Account Management if this employee requires JMS access.
             </div>
-
-            {formData.createAccount ? (
-              <div className="mt-4 space-y-4">
-                <div className="bg-[#6FB8C8]/10 border border-[#6FB8C8]/30 rounded-lg p-3 text-xs text-[#1E5A7A] flex items-start gap-2">
-                  <Info size={16} className="mt-0.5 flex-shrink-0 text-[#1E5A7A]" />
-                  <span>
-                    The staff member will be sent an account activation link via email to self-create their password and enroll in mandatory Google Authenticator 2FA.
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#12304A] mb-1.5 uppercase tracking-wide">
-                      Desired Username *
-                    </label>
-                    <input
-                      type="text"
-                      name="username"
-                      value={formData.username}
-                      onChange={handleChange}
-                      className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] font-mono text-[#12304A] focus:border-[#6FB8C8] ${fieldErrors.username ? 'border-red-400' : 'border-[#D9E2E8]'}`}
-                      placeholder="e.g. kbandara"
-                      required={formData.createAccount}
-                    />
-                    <FieldError error={fieldErrors.username} />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#12304A] mb-1.5 uppercase tracking-wide">
-                      Assigned Security Role *
-                    </label>
-                    <select
-                      name="role"
-                      value={formData.role}
-                      onChange={handleChange}
-                      className={`w-full px-3.5 py-2.5 border rounded-lg text-sm bg-[#FAFCFD] text-[#12304A] focus:border-[#6FB8C8] ${fieldErrors.role ? 'border-red-400' : 'border-[#D9E2E8]'}`}
-                      required={formData.createAccount}
-                    >
-                      {ROLE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                      ))}
-                    </select>
-                    <FieldError error={fieldErrors.role} />
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs text-[#667085] mt-3">
-                Check the box above if this staff member needs login access to the Smart Jail Management platform.
-              </p>
-            )}
           </div>
         )}
 

@@ -89,6 +89,12 @@ async function authenticateUser({ username, password, portalType, designation, i
     throw error;
   }
 
+  if (user.account_status === 'SUSPENDED') {
+    const error = new Error('This account has been temporarily suspended. Please contact your system administrator.');
+    error.statusCode = 403;
+    throw error;
+  }
+
   if (user.account_status === 'PENDING_ACTIVATION') {
     const error = new Error('Account pending activation. Please check your activation email.');
     error.statusCode = 403;

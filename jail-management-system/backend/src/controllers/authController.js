@@ -186,6 +186,16 @@ async function getMe(req, res, next) {
 
     const user = rows[0];
 
+    if (user.employment_status !== 'ACTIVE' || !['ACTIVE', 'PENDING_MFA_SETUP'].includes(user.account_status)) {
+      return req.session.destroy(() => {
+        res.clearCookie(process.env.SESSION_COOKIE_NAME || 'jail_session');
+        return res.status(401).json({ success: false, error: 'Session revoked because account or staff record is inactive.' });
+      });
+    }
+
+    // Keep session attributes synced with latest DB role
+    req.session.authenticatedUser.role = user.role;
+
     return res.status(200).json({
       success: true,
       data: {
@@ -201,6 +211,8 @@ async function getMe(req, res, next) {
         nic: user.NIC,
         designation: user.designation,
         department: user.department,
+        prisonId: user.prison_id,
+        prisonName: user.prison_name,
         email: user.email,
         phone: user.phone,
         dateJoined: user.date_joined,

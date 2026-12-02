@@ -23,6 +23,7 @@ export const ACCOUNT_STATUS = {
   PENDING_ACTIVATION: 'PENDING_ACTIVATION',
   PENDING_MFA_SETUP: 'PENDING_MFA_SETUP',
   ACTIVE: 'ACTIVE',
+  SUSPENDED: 'SUSPENDED',
   DISABLED: 'DISABLED'
 };
 
@@ -30,7 +31,8 @@ export const ACCOUNT_STATUS_LABELS = {
   PENDING_ACTIVATION: 'Pending Activation',
   PENDING_MFA_SETUP: 'Awaiting MFA Setup',
   ACTIVE: 'Active',
-  DISABLED: 'Disabled'
+  SUSPENDED: 'Suspended',
+  DISABLED: 'Deactivated'
 };
 
 export const EMPLOYMENT_STATUS_OPTIONS = [

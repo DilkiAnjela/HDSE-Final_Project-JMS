@@ -16,8 +16,14 @@ const updateUserStatusSchema = z.object({
   unlock: z.boolean().optional()
 });
 
+const updateUserAccountSchema = z.object({
+  username: z.string().trim().min(3, 'Username must be at least 3 characters').max(50).optional(),
+  role: z.enum(ALL_ROLES).optional()
+});
+
 module.exports = {
   createUserAccountSchema,
   updateUserRoleSchema,
-  updateUserStatusSchema
+  updateUserStatusSchema,
+  updateUserAccountSchema
 };

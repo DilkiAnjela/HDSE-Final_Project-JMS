@@ -7,5 +7,7 @@ const { requireAdmin } = require('../middleware/authorize');
 router.use(isAuthenticated);
 
 router.get('/admin/summary', requireAdmin, dashboardController.getAdminSummary);
+router.get('/admin/audit-logs', requireAdmin, dashboardController.getAdminAuditLogs);
+router.get('/admin/security', requireAdmin, dashboardController.getSecurityMonitoring);
 
 module.exports = router;
