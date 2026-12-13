@@ -405,11 +405,10 @@ test('Prison Officer Module - End-to-End Workflow & Security Tests', async (t) =
     assert.ok(patchRes.data.success);
   });
 
-  await t.test('16. GET /api/officer/rehabilitation & GET /api/officer/reports', async () => {
+  await t.test('16. GET /api/officer/rehabilitation denied (403) & GET /api/officer/reports', async () => {
     const rehabRes = await officerClient.get('/api/officer/rehabilitation');
-    assert.strictEqual(rehabRes.status, 200);
-    assert.ok(rehabRes.data.success);
-    assert.ok(Array.isArray(rehabRes.data.data.programs));
+    assert.strictEqual(rehabRes.status, 403);
+    assert.strictEqual(rehabRes.data.success, false);
 
     const repRes = await officerClient.get('/api/officer/reports?reportType=CELL_CAPACITY');
     assert.strictEqual(repRes.status, 200);

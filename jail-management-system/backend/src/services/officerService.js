@@ -169,10 +169,11 @@ async function getOfficerOverview(staffId) {
   const [transfers] = await pool.query(
     `SELECT 
        pt.transfer_id, pt.transfer_reference, pt.request_date AS transfer_date, pt.transfer_reason,
-       pt.transfer_status, pt.priority, pt.remarks,
+       pt.transfer_status, pt.priority, pt.remarks, pt.destination,
        i.inmate_id, i.inmate_number, i.full_name AS inmate_name,
        p_from.prison_name AS from_prison,
-       p_to.prison_name AS to_prison
+       COALESCE(NULLIF(TRIM(pt.destination), ''), p_to.prison_name) AS to_prison,
+       COALESCE(NULLIF(TRIM(pt.destination), ''), p_to.prison_name) AS destination_prison_name
      FROM prison_transfer pt
      JOIN inmate i ON pt.inmate_id = i.inmate_id
      LEFT JOIN prison p_from ON pt.from_prison_id = p_from.prison_id
@@ -353,6 +354,7 @@ async function getPrisonerById(inmateId, staffId) {
        pt.inmate_id,
        pt.from_prison_id,
        pt.to_prison_id,
+       pt.destination,
        DATE_FORMAT(pt.request_date, '%Y-%m-%d') AS request_date,
        DATE_FORMAT(pt.request_date, '%Y-%m-%d') AS transfer_date,
        DATE_FORMAT(pt.scheduled_date, '%Y-%m-%d') AS scheduled_date,
@@ -365,8 +367,9 @@ async function getPrisonerById(inmateId, staffId) {
        DATE_FORMAT(pt.updated_at, '%Y-%m-%d %H:%i:%s') AS updated_at,
        pf.prison_name AS from_prison,
        pf.prison_code AS from_prison_code,
-       pto.prison_name AS to_prison,
-       pto.prison_name AS destination_prison,
+       COALESCE(NULLIF(TRIM(pt.destination), ''), pto.prison_name) AS to_prison,
+       COALESCE(NULLIF(TRIM(pt.destination), ''), pto.prison_name) AS destination_prison,
+       COALESCE(NULLIF(TRIM(pt.destination), ''), pto.prison_name) AS destination_prison_name,
        pto.prison_code AS to_prison_code,
        s.full_name AS requested_by_name,
        s.staff_number AS requested_by_staff_number,
@@ -1005,45 +1008,195 @@ async function registerVisitor({ visitData, staffUser, ipAddress, userAgent }) {
 /**
  * 10. Incident Reporting (List & Submit)
  */
-async function listIncidents(staffId) {
+async function listIncidents(staffId, filters = {}) {
   const prisonId = await resolveOfficerPrisonId(staffId);
+  const {
+    search = '',
+    incidentType = '',
+    severity = '',
+    incidentStatus = '',
+    dateFrom = '',
+    dateTo = '',
+    page = 1,
+    limit = 50
+  } = filters;
 
-  const [incidents] = await pool.query(
-    `SELECT 
-       inc.incident_id, inc.incident_code, inc.incident_type, inc.incident_date, inc.incident_time,
-       inc.location, inc.description, inc.severity, inc.action_taken,
-       inc.incident_status, inc.remarks, inc.created_at,
-       i.inmate_id, i.inmate_number, i.full_name AS inmate_name
+  const where = ['(inc.prison_id = ? OR inc.prison_id IS NULL)'];
+  const params = [prisonId];
+
+  if (search && String(search).trim()) {
+    const term = `%${String(search).trim()}%`;
+    where.push('(inc.incident_id LIKE ? OR inc.incident_code LIKE ? OR i.inmate_number LIKE ? OR i.full_name LIKE ? OR inc.location LIKE ?)');
+    params.push(term, term, term, term, term);
+  }
+  if (incidentType && String(incidentType).trim()) {
+    where.push('inc.incident_type = ?');
+    params.push(String(incidentType).trim());
+  }
+  if (severity && String(severity).trim()) {
+    where.push('inc.severity = ?');
+    params.push(String(severity).trim().toUpperCase());
+  }
+  if (incidentStatus && String(incidentStatus).trim()) {
+    where.push('inc.incident_status = ?');
+    params.push(String(incidentStatus).trim().toUpperCase());
+  }
+  if (dateFrom && String(dateFrom).trim()) {
+    where.push('inc.incident_date >= ?');
+    params.push(String(dateFrom).trim());
+  }
+  if (dateTo && String(dateTo).trim()) {
+    where.push('inc.incident_date <= ?');
+    params.push(String(dateTo).trim());
+  }
+
+  const whereSql = where.join(' AND ');
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+  const offset = (pageNum - 1) * pageSize;
+
+  const [[countRow]] = await pool.query(
+    `SELECT COUNT(*) AS total
      FROM incident inc
      LEFT JOIN inmate i ON inc.inmate_id = i.inmate_id
-     WHERE inc.prison_id = ? OR inc.prison_id IS NULL
-     ORDER BY inc.incident_date DESC, inc.incident_time DESC`,
+     WHERE ${whereSql}`,
+    params
+  );
+
+  const [incidents] = await pool.query(
+    `SELECT
+       inc.incident_id, inc.incident_code, inc.incident_type,
+       DATE_FORMAT(inc.incident_date, '%Y-%m-%d') AS incident_date,
+       inc.incident_time, inc.prison_id, inc.location, inc.description,
+       inc.severity, inc.action_taken, inc.investigation_details,
+       inc.incident_status, inc.reported_by, inc.remarks, inc.created_at,
+       i.inmate_id, i.inmate_number,
+       COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(COALESCE(i.first_name, ''), ' ', COALESCE(i.last_name, ''))) AS inmate_name,
+       p.prison_name
+     FROM incident inc
+     LEFT JOIN inmate i ON inc.inmate_id = i.inmate_id
+     LEFT JOIN prison p ON inc.prison_id = p.prison_id
+     WHERE ${whereSql}
+     ORDER BY inc.incident_date DESC, inc.incident_time DESC, inc.incident_id DESC
+     LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+
+  const [[stats]] = await pool.query(
+    `SELECT
+       COUNT(*) AS total,
+       SUM(CASE WHEN incident_status IN ('REPORTED', 'INVESTIGATING', 'UNDER_REVIEW') THEN 1 ELSE 0 END) AS open_count,
+       SUM(CASE WHEN incident_status = 'INVESTIGATING' THEN 1 ELSE 0 END) AS investigating_count,
+       SUM(CASE WHEN incident_status = 'RESOLVED' THEN 1 ELSE 0 END) AS resolved_count,
+       SUM(CASE WHEN severity = 'CRITICAL' THEN 1 ELSE 0 END) AS critical_count,
+       SUM(CASE WHEN severity = 'HIGH' THEN 1 ELSE 0 END) AS high_count,
+       SUM(CASE WHEN severity = 'MEDIUM' THEN 1 ELSE 0 END) AS medium_count,
+       SUM(CASE WHEN severity = 'LOW' THEN 1 ELSE 0 END) AS low_count
+     FROM incident
+     WHERE prison_id = ? OR prison_id IS NULL`,
     [prisonId]
   );
 
-  return incidents;
+  const [byCategoryRows] = await pool.query(
+    `SELECT incident_type, COUNT(*) AS count
+     FROM incident
+     WHERE prison_id = ? OR prison_id IS NULL
+     GROUP BY incident_type
+     ORDER BY count DESC`,
+    [prisonId]
+  );
+
+  return {
+    rows: incidents,
+    pagination: {
+      total: Number(countRow?.total || 0),
+      page: pageNum,
+      limit: pageSize,
+      totalPages: Math.max(1, Math.ceil(Number(countRow?.total || 0) / pageSize))
+    },
+    statistics: {
+      total: Number(stats?.total || 0),
+      open: Number(stats?.open_count || 0),
+      investigating: Number(stats?.investigating_count || 0),
+      resolved: Number(stats?.resolved_count || 0),
+      bySeverity: {
+        CRITICAL: Number(stats?.critical_count || 0),
+        HIGH: Number(stats?.high_count || 0),
+        MEDIUM: Number(stats?.medium_count || 0),
+        LOW: Number(stats?.low_count || 0)
+      },
+      byCategory: byCategoryRows.map(r => ({ category: r.incident_type, count: Number(r.count || 0) }))
+    }
+  };
+}
+
+async function getIncidentById(incidentId, staffId) {
+  const prisonId = await resolveOfficerPrisonId(staffId);
+  const [rows] = await pool.query(
+    `SELECT
+       inc.incident_id, inc.incident_code, inc.incident_type,
+       DATE_FORMAT(inc.incident_date, '%Y-%m-%d') AS incident_date,
+       inc.incident_time, inc.prison_id, inc.location, inc.description,
+       inc.severity, inc.action_taken, inc.investigation_details,
+       inc.incident_status, inc.reported_by, inc.remarks, inc.created_at,
+       i.inmate_id, i.inmate_number,
+       COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(COALESCE(i.first_name, ''), ' ', COALESCE(i.last_name, ''))) AS inmate_name,
+       p.prison_name
+     FROM incident inc
+     LEFT JOIN inmate i ON inc.inmate_id = i.inmate_id
+     LEFT JOIN prison p ON inc.prison_id = p.prison_id
+     WHERE inc.incident_id = ?`,
+    [incidentId]
+  );
+  if (rows.length === 0) {
+    throw AppError.notFound('Incident record not found.');
+  }
+  const inc = rows[0];
+  if (inc.prison_id && inc.prison_id !== prisonId) {
+    throw AppError.forbidden('Access denied. Incident belongs to another prison facility.');
+  }
+  return inc;
 }
 
 async function createIncident({ incidentData, staffUser, ipAddress, userAgent }) {
   const prisonId = await resolveOfficerPrisonId(staffUser.staffId);
+  if (incidentData.inmate_id) {
+    const [[inm]] = await pool.query('SELECT inmate_id, prison_id FROM inmate WHERE inmate_id = ?', [incidentData.inmate_id]);
+    if (!inm) {
+      throw AppError.validation('Selected inmate was not found.', [{ field: 'inmate_id', message: 'Selected inmate does not exist.' }]);
+    }
+    if (inm.prison_id !== prisonId) {
+      throw AppError.forbidden('Selected inmate does not belong to your assigned prison.');
+    }
+  }
+
   const incidentId = await generateNextCode('INCIDENT');
+  const incidentDate = incidentData.incident_date || null;
+  const incidentTime = incidentData.incident_time
+    ? (incidentData.incident_time.length === 5 ? `${incidentData.incident_time}:00` : incidentData.incident_time)
+    : null;
+  const officerNote = `Recorded by ${staffUser.fullName || staffUser.username} (${staffUser.staffNumber || staffUser.staffId})`;
+  const remarksVal = incidentData.remarks ? incidentData.remarks.trim() : officerNote;
 
   await pool.execute(
     `INSERT INTO incident (
       incident_id, incident_code, inmate_id, incident_type, incident_date, incident_time, location,
-      description, severity, action_taken, incident_status, remarks, prison_id
-    ) VALUES (?, ?, ?, ?, CURDATE(), CURTIME(), ?, ?, ?, ?, ?, ?, ?)`,
+      description, severity, action_taken, investigation_details, incident_status, remarks, prison_id
+    ) VALUES (?, ?, ?, ?, COALESCE(?, CURDATE()), COALESCE(?, CURTIME()), ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       incidentId,
       incidentId,
       incidentData.inmate_id || null,
       incidentData.incident_type.trim(),
+      incidentDate,
+      incidentTime,
       incidentData.location.trim(),
       incidentData.description.trim(),
       incidentData.severity || 'MEDIUM',
-      incidentData.action_taken || null,
+      incidentData.action_taken ? incidentData.action_taken.trim() : null,
+      incidentData.investigation_details ? incidentData.investigation_details.trim() : null,
       incidentData.incident_status || 'REPORTED',
-      incidentData.remarks || `Reported by Officer ${staffUser.fullName}`,
+      remarksVal,
       prisonId
     ]
   );
@@ -1061,10 +1214,79 @@ async function createIncident({ incidentData, staffUser, ipAddress, userAgent })
     }
   });
 
+  const created = await getIncidentById(incidentId, staffUser.staffId);
   return {
-    incidentId,
-    incidentType: incidentData.incident_type,
-    status: incidentData.incident_status || 'REPORTED'
+    ...created,
+    incidentId: created.incident_id,
+    incidentType: created.incident_type,
+    status: created.incident_status
+  };
+}
+
+async function updateIncident({ incidentId, incidentData, staffUser, ipAddress, userAgent }) {
+  const existing = await getIncidentById(incidentId, staffUser.staffId);
+  const prisonId = await resolveOfficerPrisonId(staffUser.staffId);
+
+  if (incidentData.inmate_id !== undefined && incidentData.inmate_id !== null && incidentData.inmate_id !== '') {
+    const [[inm]] = await pool.query('SELECT inmate_id, prison_id FROM inmate WHERE inmate_id = ?', [incidentData.inmate_id]);
+    if (!inm) {
+      throw AppError.validation('Selected inmate was not found.');
+    }
+    if (inm.prison_id !== prisonId) {
+      throw AppError.forbidden('Selected inmate does not belong to your assigned prison.');
+    }
+  }
+
+  const nextTime = incidentData.incident_time !== undefined
+    ? (incidentData.incident_time
+        ? (incidentData.incident_time.length === 5 ? `${incidentData.incident_time}:00` : incidentData.incident_time)
+        : existing.incident_time)
+    : existing.incident_time;
+
+  await pool.execute(
+    `UPDATE incident
+     SET inmate_id = ?,
+         incident_type = ?,
+         incident_date = ?,
+         incident_time = ?,
+         location = ?,
+         description = ?,
+         severity = ?,
+         action_taken = ?,
+         investigation_details = ?,
+         incident_status = ?,
+         remarks = ?
+     WHERE incident_id = ?`,
+    [
+      incidentData.inmate_id !== undefined ? (incidentData.inmate_id || null) : existing.inmate_id,
+      incidentData.incident_type !== undefined ? incidentData.incident_type.trim() : existing.incident_type,
+      incidentData.incident_date !== undefined ? (incidentData.incident_date || existing.incident_date) : existing.incident_date,
+      nextTime,
+      incidentData.location !== undefined ? incidentData.location.trim() : existing.location,
+      incidentData.description !== undefined ? incidentData.description.trim() : existing.description,
+      incidentData.severity !== undefined ? incidentData.severity : existing.severity,
+      incidentData.action_taken !== undefined ? (incidentData.action_taken || null) : existing.action_taken,
+      incidentData.investigation_details !== undefined ? (incidentData.investigation_details || null) : existing.investigation_details,
+      incidentData.incident_status !== undefined ? incidentData.incident_status : existing.incident_status,
+      incidentData.remarks !== undefined ? (incidentData.remarks || null) : existing.remarks,
+      incidentId
+    ]
+  );
+
+  await logAuditEvent({
+    userId: staffUser.userId,
+    actionType: 'INCIDENT_UPDATED',
+    ipAddress,
+    userAgent,
+    details: { incidentId, status: incidentData.incident_status || existing.incident_status }
+  });
+
+  const created = await getIncidentById(incidentId, staffUser.staffId);
+  return {
+    ...created,
+    incidentId: created.incident_id,
+    incidentType: created.incident_type,
+    status: created.incident_status
   };
 }
 
@@ -1189,7 +1411,7 @@ async function generateOfficerReport({ reportType = 'ROLL_CALL_SUMMARY', staffId
     );
     return {
       reportType,
-      title: 'Security Incidents & Disciplinary Log',
+      title: 'Security Incidents Log',
       generatedAt: new Date().toISOString(),
       records: incidents
     };
@@ -1235,7 +1457,9 @@ module.exports = {
   listVisitors,
   registerVisitor,
   listIncidents,
+  getIncidentById,
   createIncident,
+  updateIncident,
   listTransfers,
   requestTransfer,
   getOfficerTasks,

@@ -160,6 +160,8 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+      <Route path="/officer/discipline" element={<Navigate to="/unauthorized" replace />} />
+      <Route path="/officer/discipline/*" element={<Navigate to="/unauthorized" replace />} />
       <Route
         path="/rehabilitation/dashboard"
         element={

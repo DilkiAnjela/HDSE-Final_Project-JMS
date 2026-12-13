@@ -601,8 +601,36 @@ async function getInmateVisits(req, res, next) {
 async function getIncidents(req, res, next) {
   try {
     const authUser = req.session.authenticatedUser;
-    const incidents = await officerService.listIncidents(authUser.staffId);
-    return res.status(200).json({ success: true, data: incidents });
+    const q = req.query || {};
+    const result = await officerService.listIncidents(authUser.staffId, {
+      search: q.search,
+      incidentType: q.incident_type,
+      severity: q.severity,
+      incidentStatus: q.incident_status,
+      dateFrom: q.date_from,
+      dateTo: q.date_to,
+      page: q.page,
+      limit: q.limit
+    });
+    return res.status(200).json({
+      success: true,
+      data: result.rows,
+      pagination: result.pagination,
+      statistics: result.statistics
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/incidents/:id
+ */
+async function getIncidentById(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const incident = await officerService.getIncidentById(req.params.id, authUser.staffId);
+    return res.status(200).json({ success: true, data: incident });
   } catch (error) {
     next(error);
   }
@@ -626,7 +654,34 @@ async function createIncident(req, res, next) {
 
     return res.status(201).json({
       success: true,
-      message: 'Security incident logged and escalated.',
+      message: 'Incident record saved successfully.',
+      data: result
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * PUT /api/officer/incidents/:id
+ */
+async function updateIncident(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const ipAddress = req.ip || req.socket.remoteAddress;
+    const userAgent = req.headers['user-agent'];
+
+    const result = await officerService.updateIncident({
+      incidentId: req.params.id,
+      incidentData: req.body,
+      staffUser: authUser,
+      ipAddress,
+      userAgent
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Incident record updated successfully.',
       data: result
     });
   } catch (error) {
@@ -674,7 +729,7 @@ async function getTransfers(req, res, next) {
       transferStatus: q.transfer_status,
       priority: q.priority,
       fromPrisonId: q.from_prison_id,
-      toPrisonId: q.to_prison_id,
+      toPrisonId: q.destination || q.to_prison_id,
       requestDateFrom: q.request_date_from,
       requestDateTo: q.request_date_to,
       scheduledDateFrom: q.scheduled_date_from,
@@ -723,8 +778,30 @@ async function requestTransfer(req, res, next) {
 
     return res.status(201).json({
       success: true,
-      message: `Transfer request ${result.transferReference} submitted with status PENDING.`,
+      message: `Transfer record ${result.transferReference} saved successfully.`,
       data: result
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateTransfer(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const ipAddress = req.ip || req.socket.remoteAddress;
+    const userAgent = req.headers['user-agent'];
+    const updated = await transferService.updateTransfer({
+      transferId: req.params.id,
+      transferData: req.body,
+      staffUser: authUser,
+      ipAddress,
+      userAgent
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Transfer record ${updated.transfer_reference} updated successfully.`,
+      data: updated
     });
   } catch (error) {
     next(error);
@@ -979,12 +1056,15 @@ module.exports = {
   getVisitorPass,
   getInmateVisits,
   getIncidents,
+  getIncidentById,
   createIncident,
+  updateIncident,
   getTransfers,
   getTransferLookups,
   getTransferStatistics,
   getTransferById,
   requestTransfer,
+  updateTransfer,
   approveOrRejectTransfer,
   scheduleTransfer,
   dispatchTransfer,

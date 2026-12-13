@@ -48,23 +48,25 @@ export const officerApi = {
   issueVisitorPass: (id) => axiosClient.post(`/officer/visits/${id}/pass`),
   getInmateVisits: (id) => axiosClient.get(`/officer/inmates/${id}/visits`),
 
-  // Incident & Discipline
+  // Incident Management
   getIncidents: (params) => axiosClient.get('/officer/incidents', { params }),
+  getIncidentById: (id) => axiosClient.get(`/officer/incidents/${id}`),
   createIncident: (data) => axiosClient.post('/officer/incidents', data),
+  updateIncident: (id, data) => axiosClient.put(`/officer/incidents/${id}`, data),
 
-  // Transfers
+  // Transfers (recording & history)
   getTransferLookups: () => axiosClient.get('/officer/transfers/lookups'),
   getTransferStatistics: () => axiosClient.get('/officer/transfers/statistics'),
   getTransfers: (params) => axiosClient.get('/officer/transfers', { params }),
   getTransferById: (id) => axiosClient.get(`/officer/transfers/${id}`),
   requestTransfer: (data) => axiosClient.post('/officer/transfers', data),
+  updateTransfer: (id, data) => axiosClient.put(`/officer/transfers/${id}`, data),
   scheduleTransfer: (id, data) => axiosClient.patch(`/officer/transfers/${id}/schedule`, data),
   dispatchTransfer: (id, data) => axiosClient.patch(`/officer/transfers/${id}/dispatch`, data),
   completeTransfer: (id, data) => axiosClient.patch(`/officer/transfers/${id}/complete`, data),
   cancelTransfer: (id, data) => axiosClient.patch(`/officer/transfers/${id}/cancel`, data),
   getInmateTransfers: (id) => axiosClient.get(`/officer/inmates/${id}/transfers`),
 
-  // Rehabilitation & Reports
-  getRehabilitation: () => axiosClient.get('/officer/rehabilitation'),
+  // Operational Reports
   getReports: (params) => axiosClient.get('/officer/reports', { params })
 };

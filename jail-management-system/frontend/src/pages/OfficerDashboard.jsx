@@ -1,17 +1,18 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import VisitManagementPanel from '../components/officer/VisitManagementPanel';
 import TransferManagementPanel from '../components/officer/TransferManagementPanel';
+import IncidentManagementPanel from '../components/officer/IncidentManagementPanel';
 import { officerApi } from '../api/officerApi';
 import {
   Users, Shield, AlertTriangle, UserCheck, Calendar,
   Building2, ArrowRightLeft, Clock, Search, Plus,
   CheckCircle2, RefreshCw, AlertCircle, FileText,
   X, ShieldAlert,
-  Award, BarChart3, UserPlus,
+  BarChart3, UserPlus,
   Printer, ChevronLeft, ChevronRight,
   Camera, Upload, Trash2, Pencil
 } from 'lucide-react';
@@ -52,7 +53,7 @@ export default function OfficerDashboard() {
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTabFromUrl = searchParams.get('tab') || 'overview';
-  const activeTab = rawTabFromUrl === 'prison' ? 'overview' : rawTabFromUrl;
+  const activeTab = rawTabFromUrl === 'prison' || rawTabFromUrl === 'rehabilitation' ? 'overview' : rawTabFromUrl;
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -106,15 +107,9 @@ export default function OfficerDashboard() {
   // Cells State
   const [cells, setCells] = useState([]);
 
-  // Incidents State
-  const [incidents, setIncidents] = useState([]);
-
   // Visit & Transfer Management Coordination State
   const [openBookVisitSignal, setOpenBookVisitSignal] = useState(0);
   const [openCreateTransferSignal, setOpenCreateTransferSignal] = useState(0);
-
-  // Rehabilitation State
-  const [rehabData, setRehabData] = useState({ programs: [], enrollments: [] });
 
   // Operational Reports State
   const [reportType, setReportType] = useState('CELL_CAPACITY');
@@ -160,19 +155,6 @@ export default function OfficerDashboard() {
   const [photoError, setPhotoError] = useState('');
   const [dossierPhotoFailed, setDossierPhotoFailed] = useState(false);
   const photoInputRef = useRef(null);
-
-  const [showIncidentModal, setShowIncidentModal] = useState(false);
-  const [newIncident, setNewIncident] = useState({
-    incident_type: 'Physical Altercation',
-    severity: 'MEDIUM',
-    location: 'Block A Corridor',
-    incident_date: new Date().toISOString().split('T')[0],
-    incident_time: '14:30:00',
-    inmate_id: '',
-    description: '',
-    action_taken: 'Separated immediately; warning issued.'
-  });
-  const [submittingIncident, setSubmittingIncident] = useState(false);
 
   const createInitialCellForm = (defaultPrisonId = '') => ({
     prison_id: defaultPrisonId,
@@ -238,12 +220,6 @@ export default function OfficerDashboard() {
         const res = await officerApi.getCells();
         if (res.data?.success) setCells(res.data.data || []);
 
-      } else if (tab === 'incidents') {
-        const res = await officerApi.getIncidents();
-        if (res.data?.success) setIncidents(res.data.data || []);
-      } else if (tab === 'rehabilitation') {
-        const res = await officerApi.getRehabilitation();
-        if (res.data?.success) setRehabData(res.data.data || { programs: [], enrollments: [] });
       } else if (tab === 'reports') {
         const res = await officerApi.getReports({ reportType });
         if (res.data?.success) setReportData(res.data.data);
@@ -406,27 +382,6 @@ export default function OfficerDashboard() {
     }
   };
 
-  // Submit Incident
-  const handleSubmitIncident = async (e) => {
-    e.preventDefault();
-    setSubmittingIncident(true);
-    setError('');
-    try {
-      const res = await officerApi.createIncident(newIncident);
-      if (res.data?.success) {
-        const incidentCode = res.data.data?.incidentId ? ` (${res.data.data.incidentId})` : '';
-        setSuccess(`Security incident${incidentCode} logged and escalated to warden log.`);
-        setShowIncidentModal(false);
-        fetchDashboardData();
-        if (activeTab === 'incidents') fetchTabData('incidents');
-      }
-    } catch (err) {
-      setError('Failed to log incident: ' + err.message);
-    } finally {
-      setSubmittingIncident(false);
-    }
-  };
-
   // Cell Management Handlers (Add / Edit Cell)
   const handleOpenAddCellModal = () => {
     setEditingCellId(null);
@@ -555,6 +510,10 @@ export default function OfficerDashboard() {
       day: 'numeric'
     });
   }, []);
+
+  if (rawTabFromUrl === 'discipline') {
+    return <Navigate to="/unauthorized" replace />;
+  }
 
   return (
     <DashboardLayout>
@@ -833,7 +792,7 @@ export default function OfficerDashboard() {
           </button>
 
           <button
-            onClick={() => setShowIncidentModal(true)}
+            onClick={() => switchTab('incidents')}
             className="flex flex-col items-center justify-center p-3 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:bg-[#F4F7F9] hover:border-[#6FB8C8] text-[#12304A] transition-all text-center group"
           >
             <div className="w-9 h-9 rounded-lg bg-red-50 text-red-600 group-hover:bg-red-600 group-hover:text-white flex items-center justify-center mb-1.5 transition-colors">
@@ -852,7 +811,7 @@ export default function OfficerDashboard() {
             <div className="w-9 h-9 rounded-lg bg-teal-50 text-teal-700 group-hover:bg-teal-600 group-hover:text-white flex items-center justify-center mb-1.5 transition-colors">
               <ArrowRightLeft size={18} />
             </div>
-            <span className="text-xs font-semibold leading-tight">Request Transfer</span>
+            <span className="text-xs font-semibold leading-tight">Record Transfer</span>
           </button>
 
           <button
@@ -873,10 +832,9 @@ export default function OfficerDashboard() {
           { key: 'overview', label: 'Operations Overview', icon: FileText },
           { key: 'prisoners', label: 'Prisoners Management', icon: Users },
           { key: 'cells', label: 'Cell & Accommodation', icon: Building2 },
-          { key: 'incidents', label: 'Incidents & Discipline', icon: AlertTriangle },
+          { key: 'incidents', label: 'Incident Management', icon: AlertTriangle },
           { key: 'transfers', label: 'Transfers Management', icon: ArrowRightLeft },
           { key: 'visits', label: 'Visit Management', icon: Calendar },
-          { key: 'rehabilitation', label: 'Rehabilitation Overview', icon: Award },
           { key: 'reports', label: 'Operational Reports', icon: BarChart3 },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -1354,139 +1312,9 @@ export default function OfficerDashboard() {
             />
           )}
 
-          {/* TAB: INCIDENT REPORTING (Section 12) */}
+          {/* TAB: INCIDENT MANAGEMENT */}
           {activeTab === 'incidents' && (
-            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
-                    <AlertTriangle size={20} className="text-red-600" /> Security Incidents & Disciplinary Reports
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Custodial breach, physical altercation, contraband, and unauthorized movement log.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setShowIncidentModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-semibold transition-colors"
-                >
-                  <Plus size={15} /> Log Incident Report
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                {incidents.length === 0 ? (
-                  <p className="text-sm text-[#667085] py-8 text-center">No disciplinary incidents reported.</p>
-                ) : (
-                  incidents.map((inc) => (
-                    <div key={inc.incident_id} className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:border-red-300 transition-all">
-                      <div className="flex items-center justify-between gap-3 mb-2">
-                        <div className="flex items-center gap-2">
-                          <span className={`px-2.5 py-0.5 rounded text-xs font-bold ${
-                            inc.severity === 'CRITICAL' ? 'bg-red-600 text-white' :
-                            inc.severity === 'HIGH' ? 'bg-red-100 text-red-700' :
-                            inc.severity === 'MEDIUM' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-800'
-                          }`}>
-                            {inc.severity}
-                          </span>
-                          <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-[#12304A]/10 text-[#12304A] font-bold">
-                            {inc.incident_code || `IC${String(inc.incident_id).padStart(3, '0')}`}
-                          </span>
-                          <span className="font-bold text-sm text-[#12304A]">{inc.incident_type}</span>
-                          <span className="text-xs text-[#667085] font-mono">({inc.location})</span>
-                        </div>
-                        <span className={`px-2 py-0.5 rounded text-xs font-bold ${
-                          inc.incident_status === 'RESOLVED' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
-                        }`}>
-                          {inc.incident_status}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[#334155] leading-relaxed mb-2">{inc.description}</p>
-                      <div className="pt-2 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between text-[11px] text-[#667085]">
-                        <div>Inmate: <strong className="text-[#12304A]">{inc.inmate_name || 'General Area'}</strong></div>
-                        <div>Action: <span className="text-[#12304A]">{inc.action_taken || 'Logged for review'}</span></div>
-                        <div>Date: {new Date(inc.incident_date).toLocaleDateString()} {inc.incident_time}</div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* TAB: REHABILITATION OVERVIEW (Section 4 A) */}
-          {activeTab === 'rehabilitation' && (
-            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
-                    <Award size={20} className="text-indigo-600" /> Custodial Rehabilitation & Vocational Programs
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Read-only custodial overview of vocational workshops, psychosocial sessions, and inmate enrollments.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
-                {rehabData.programs?.map((prog) => (
-                  <div key={prog.program_id} className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:border-[#6FB8C8] transition-all">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 uppercase">
-                        {prog.program_type}
-                      </span>
-                      <span className="text-xs font-semibold text-emerald-700">{prog.status}</span>
-                    </div>
-                    <h3 className="text-sm font-bold text-[#12304A] mb-1">{prog.program_name}</h3>
-                    <p className="text-xs text-[#475569] mb-3">{prog.description}</p>
-                    <div className="text-[11px] text-[#667085] space-y-1 border-t border-[#E2E8F0] pt-2">
-                      <div className="flex justify-between">
-                        <span>Workshop Location:</span>
-                        <span className="font-semibold text-[#12304A]">{prog.location}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Duration:</span>
-                        <span className="font-semibold text-[#12304A]">{prog.duration}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Capacity:</span>
-                        <span className="font-semibold text-[#12304A]">{prog.capacity} Inmates</span>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <h3 className="text-sm font-bold text-[#12304A] mb-3">Recent Inmate Program Enrollments</h3>
-              <div className="overflow-x-auto border border-[#E2E8F0] rounded-xl">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#667085] uppercase tracking-wider font-semibold">
-                    <tr>
-                      <th className="py-3 px-4">Prisoner</th>
-                      <th className="py-3 px-4">Program</th>
-                      <th className="py-3 px-4">Attendance</th>
-                      <th className="py-3 px-4">Skills Acquired</th>
-                      <th className="py-3 px-4">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F1F5F9]">
-                    {rehabData.enrollments?.map((en) => (
-                      <tr key={en.enrollment_id} className="hover:bg-[#FAFCFD]">
-                        <td className="py-2.5 px-4 font-semibold text-[#12304A]">{en.inmate_name}</td>
-                        <td className="py-2.5 px-4 text-[#475569]">{en.program_name}</td>
-                        <td className="py-2.5 px-4 font-mono font-bold text-emerald-700">{en.attendance || '90%'}</td>
-                        <td className="py-2.5 px-4 text-[#667085]">{en.skills_acquired || 'NVQ Level 2'}</td>
-                        <td className="py-2.5 px-4">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700">
-                            {en.completion_status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <IncidentManagementPanel onChanged={fetchDashboardData} />
           )}
 
           {/* TAB: OPERATIONAL REPORTS */}
@@ -2303,108 +2131,6 @@ export default function OfficerDashboard() {
                   className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-bold disabled:opacity-50"
                 >
                   {submittingAdmission ? 'Recording Intake...' : 'Admit Prisoner'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 8. MODAL: LOG INCIDENT REPORT */}
-      {showIncidentModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-md p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
-              <h3 className="text-base font-bold text-[#12304A] flex items-center gap-2">
-                <AlertTriangle size={18} className="text-red-600" /> Log Security Incident
-              </h3>
-              <button onClick={() => setShowIncidentModal(false)} className="text-[#667085] hover:text-[#12304A]">
-                <X size={20} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitIncident} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Incident Category *</label>
-                <select
-                  value={newIncident.incident_type}
-                  onChange={(e) => setNewIncident({ ...newIncident, incident_type: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
-                >
-                  <option value="Security Incident">Security Incident</option>
-                  <option value="Physical Altercation">Physical Altercation</option>
-                  <option value="Property Damage">Property Damage</option>
-                  <option value="Unauthorized Movement">Unauthorized Movement</option>
-                  <option value="Rule Violation">Rule Violation</option>
-                  <option value="Contraband Discovered">Contraband Discovered</option>
-                  <option value="Other">Other</option>
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Severity *</label>
-                  <select
-                    value={newIncident.severity}
-                    onChange={(e) => setNewIncident({ ...newIncident, severity: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
-                  >
-                    <option value="LOW">LOW</option>
-                    <option value="MEDIUM">MEDIUM</option>
-                    <option value="HIGH">HIGH</option>
-                    <option value="CRITICAL">CRITICAL</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Location *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newIncident.location}
-                    onChange={(e) => setNewIncident({ ...newIncident, location: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                    placeholder="e.g. Block B Yard"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Description *</label>
-                <textarea
-                  required
-                  rows="3"
-                  value={newIncident.description}
-                  onChange={(e) => setNewIncident({ ...newIncident, description: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                  placeholder="Factual description of security occurrence..."
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Action Taken</label>
-                <input
-                  type="text"
-                  value={newIncident.action_taken}
-                  onChange={(e) => setNewIncident({ ...newIncident, action_taken: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                  placeholder="Immediate response taken by officer..."
-                />
-              </div>
-
-              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowIncidentModal(false)}
-                  className="px-3 py-2 rounded-lg border border-[#D9E2E8] text-[#667085] hover:bg-slate-50 font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingIncident}
-                  className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold disabled:opacity-50"
-                >
-                  {submittingIncident ? 'Logging...' : 'Submit Incident'}
                 </button>
               </div>
             </form>

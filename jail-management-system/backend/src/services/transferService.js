@@ -24,6 +24,7 @@ const TRANSFER_SELECT_SQL = `
     pt.inmate_id,
     pt.from_prison_id,
     pt.to_prison_id,
+    pt.destination,
     DATE_FORMAT(pt.request_date, '%Y-%m-%d') AS request_date,
     DATE_FORMAT(pt.scheduled_date, '%Y-%m-%d') AS scheduled_date,
     pt.transfer_reason,
@@ -38,12 +39,24 @@ const TRANSFER_SELECT_SQL = `
     i.inmate_status,
     i.prison_id AS current_prison_id,
     curr_p.prison_name AS current_prison_name,
+    COALESCE(
+      (SELECT CONCAT(COALESCE(c2.block, ''), CASE WHEN c2.block IS NOT NULL AND c2.cell_number IS NOT NULL THEN ' - ' ELSE '' END, COALESCE(c2.cell_number, ''))
+       FROM cell_assignment ca2
+       JOIN cell c2 ON ca2.cell_id = c2.cell_id
+       WHERE ca2.inmate_id = i.inmate_id AND ca2.status = 'ACTIVE'
+       ORDER BY ca2.assignment_id DESC LIMIT 1),
+      (SELECT CONCAT(COALESCE(c3.block, ''), CASE WHEN c3.block IS NOT NULL AND c3.cell_number IS NOT NULL THEN ' - ' ELSE '' END, COALESCE(c3.cell_number, ''))
+       FROM cell c3 WHERE c3.cell_id = i.cell_id LIMIT 1)
+    ) AS current_cell,
     pf.prison_code AS from_prison_code,
     pf.prison_name AS from_prison,
     pf.district AS from_prison_district,
     pto.prison_code AS to_prison_code,
-    pto.prison_name AS to_prison,
+    COALESCE(NULLIF(TRIM(pt.destination), ''), pto.prison_name) AS to_prison,
     pto.district AS to_prison_district,
+    COALESCE(NULLIF(TRIM(pt.destination), ''), pto.prison_name) AS destination_prison_name,
+    pto.prison_code AS destination_prison_code,
+    pto.district AS destination_prison_district,
     s.full_name AS requested_by_name,
     s.staff_number AS requested_by_staff_number,
     s.designation AS requested_by_designation
@@ -109,7 +122,7 @@ async function getTransferLookups(staffId) {
   const officerPrisonId = officerCtx.prison_id;
 
   const [destinationPrisons] = await pool.query(
-    `SELECT prison_id, prison_code, prison_name, prison_type, district, status
+    `SELECT prison_id, prison_code, prison_name, prison_type, district, address, status
      FROM prison
      WHERE status = 'ACTIVE' AND prison_id <> ?
      ORDER BY prison_name ASC`,
@@ -125,8 +138,13 @@ async function getTransferLookups(staffId) {
        i.full_name,
        i.legal_status,
        i.inmate_status,
-       i.prison_id
+       i.prison_id,
+       p.prison_name,
+       c.block AS cell_block,
+       c.cell_number,
+       CONCAT(COALESCE(c.block, ''), CASE WHEN c.block IS NOT NULL AND c.cell_number IS NOT NULL THEN ' - ' ELSE '' END, COALESCE(c.cell_number, '')) AS current_cell
      FROM inmate i
+     LEFT JOIN prison p ON i.prison_id = p.prison_id
      LEFT JOIN cell_assignment ca ON i.inmate_id = ca.inmate_id AND ca.status = 'ACTIVE'
      LEFT JOIN cell c ON ca.cell_id = c.cell_id
      WHERE i.inmate_status = 'ACTIVE'
@@ -149,7 +167,7 @@ async function getTransferLookups(staffId) {
   );
 
   const [allPrisons] = await pool.query(
-    `SELECT prison_id, prison_code, prison_name, district, status
+    `SELECT prison_id, prison_code, prison_name, prison_type, district, address, status
      FROM prison
      ORDER BY prison_name ASC`
   );
@@ -160,6 +178,12 @@ async function getTransferLookups(staffId) {
       prison_code: officerCtx.prison_code,
       prison_name: officerCtx.prison_name,
       district: officerCtx.district
+    },
+    officerStaff: {
+      staff_id: officerCtx.staff_id,
+      staff_number: officerCtx.staff_number,
+      full_name: officerCtx.full_name,
+      designation: officerCtx.designation
     },
     destinationPrisons,
     allPrisons,
@@ -256,9 +280,9 @@ async function listTransfers({
   if (search && search.trim()) {
     const term = `%${search.trim()}%`;
     where.push(
-      '(pt.transfer_reference LIKE ? OR pt.transfer_id LIKE ? OR i.inmate_number LIKE ? OR i.full_name LIKE ? OR pf.prison_name LIKE ? OR pto.prison_name LIKE ? OR pt.transfer_reason LIKE ?)'
+      '(pt.transfer_reference LIKE ? OR pt.transfer_id LIKE ? OR i.inmate_number LIKE ? OR i.full_name LIKE ? OR pf.prison_name LIKE ? OR pto.prison_name LIKE ? OR pt.destination LIKE ? OR pt.transfer_reason LIKE ?)'
     );
-    params.push(term, term, term, term, term, term, term);
+    params.push(term, term, term, term, term, term, term, term);
   }
 
   if (transferStatus && transferStatus.trim()) {
@@ -283,8 +307,8 @@ async function listTransfers({
   }
 
   if (toPrisonId && toPrisonId.trim()) {
-    where.push('pt.to_prison_id = ?');
-    params.push(toPrisonId.trim());
+    where.push('(pt.to_prison_id = ? OR pt.destination = ?)');
+    params.push(toPrisonId.trim(), toPrisonId.trim());
   }
 
   if (requestDateFrom && requestDateFrom.trim()) {
@@ -363,6 +387,43 @@ async function getTransferById(transferId, staffId) {
   return attachDirection(record, officerPrisonId);
 }
 
+async function resolveDestinationPrison(conn, { toPrisonId, destination }, fromPrisonId) {
+  const idCandidate = toPrisonId ? String(toPrisonId).trim() : '';
+  const nameOrIdCandidate = destination ? String(destination).trim() : '';
+
+  let destRows = [];
+  if (idCandidate) {
+    [destRows] = await conn.query(
+      'SELECT prison_id, prison_name, status FROM prison WHERE prison_id = ? LIMIT 1',
+      [idCandidate]
+    );
+  } else if (nameOrIdCandidate) {
+    [destRows] = await conn.query(
+      'SELECT prison_id, prison_name, status FROM prison WHERE prison_id = ? OR prison_name = ? LIMIT 1',
+      [nameOrIdCandidate, nameOrIdCandidate]
+    );
+  }
+
+  if (destRows.length === 0) {
+    throw AppError.validation('Destination prison does not exist.', [
+      { field: 'destination', message: 'Selected destination prison was not found.' }
+    ]);
+  }
+  const destPrison = destRows[0];
+  if (destPrison.prison_id === fromPrisonId) {
+    throw AppError.validation(
+      'Destination prison must be different from the originating prison.',
+      [{ field: 'destination', message: 'Destination prison cannot be the same as the originating prison.' }]
+    );
+  }
+  if (destPrison.status !== 'ACTIVE') {
+    throw AppError.validation('Destination prison is not currently active.', [
+      { field: 'destination', message: 'Selected destination prison is inactive.' }
+    ]);
+  }
+  return destPrison;
+}
+
 async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }) {
   const connection = await pool.getConnection();
   try {
@@ -370,29 +431,13 @@ async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }
 
     const officerCtx = await resolveAuthenticatedOfficerPrison(staffUser.staffId, connection);
     const fromPrisonId = officerCtx.prison_id;
-    const toPrisonId = String(transferData.to_prison_id).trim();
-
-    if (toPrisonId === fromPrisonId) {
-      throw AppError.validation(
-        'Destination prison must be different from the originating prison.',
-        [{ field: 'to_prison_id', message: 'Destination prison cannot be the same as the originating prison.' }]
-      );
-    }
-
-    const [destRows] = await connection.query(
-      'SELECT prison_id, prison_name, status FROM prison WHERE prison_id = ?',
-      [toPrisonId]
+    const destPrison = await resolveDestinationPrison(
+      connection,
+      { toPrisonId: transferData.to_prison_id, destination: transferData.destination },
+      fromPrisonId
     );
-    if (destRows.length === 0) {
-      throw AppError.validation('Destination prison does not exist.', [
-        { field: 'to_prison_id', message: 'Selected destination prison was not found.' }
-      ]);
-    }
-    if (destRows[0].status !== 'ACTIVE') {
-      throw AppError.validation('Destination prison is not currently active.', [
-        { field: 'to_prison_id', message: 'Selected destination prison is inactive.' }
-      ]);
-    }
+    const toPrisonId = destPrison.prison_id;
+    const destinationName = destPrison.prison_name;
 
     const [inmateRows] = await connection.query(
       'SELECT * FROM inmate WHERE inmate_id = ? FOR UPDATE',
@@ -458,14 +503,10 @@ async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }
     }
 
     const scheduledDate = transferData.scheduled_date || null;
-    if (scheduledDate) {
-      const [[{ todayStr }]] = await connection.query("SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS todayStr");
-      if (scheduledDate < todayStr) {
-        throw AppError.validation('Scheduled date cannot be earlier than today.', [
-          { field: 'scheduled_date', message: 'Scheduled date cannot be in the past.' }
-        ]);
-      }
-    }
+    const requestDate = transferData.request_date || null;
+    const transferStatus = TRANSFER_STATUSES.includes(String(transferData.transfer_status || 'PENDING').toUpperCase())
+      ? String(transferData.transfer_status || 'PENDING').toUpperCase()
+      : 'PENDING';
 
     const transferId = await generateNextCode('TRANSFER', connection);
     const transferReference = await generateUniqueTransferReference(connection, transferId);
@@ -475,18 +516,21 @@ async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }
 
     await connection.execute(
       `INSERT INTO prison_transfer (
-        transfer_id, transfer_reference, inmate_id, from_prison_id, to_prison_id,
+        transfer_id, transfer_reference, inmate_id, from_prison_id, to_prison_id, destination,
         request_date, scheduled_date, transfer_reason, requested_by, transfer_status, priority, remarks
-      ) VALUES (?, ?, ?, ?, ?, CURDATE(), ?, ?, ?, 'PENDING', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, CURDATE()), ?, ?, ?, ?, ?, ?)`,
       [
         transferId,
         transferReference,
         inmate.inmate_id,
         fromPrisonId,
         toPrisonId,
+        destinationName,
+        requestDate,
         scheduledDate,
         transferData.transfer_reason.trim(),
         officerCtx.staff_id,
+        transferStatus,
         priority,
         transferData.remarks ? transferData.remarks.trim() : null
       ]
@@ -496,7 +540,7 @@ async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }
 
     await logAuditEvent({
       userId: staffUser.userId,
-      actionType: 'TRANSFER_REQUESTED',
+      actionType: 'TRANSFER_RECORDED',
       ipAddress,
       userAgent,
       details: {
@@ -505,7 +549,10 @@ async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }
         inmateId: inmate.inmate_id,
         fromPrisonId,
         toPrisonId,
+        destination: destinationName,
+        transferStatus,
         priority,
+        requestDate,
         scheduledDate,
         requestedBy: officerCtx.staff_id
       }
@@ -516,7 +563,7 @@ async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }
       ...created,
       transferId,
       transferReference,
-      status: 'PENDING'
+      status: transferStatus
     };
   } catch (err) {
     await connection.rollback();
@@ -895,6 +942,85 @@ async function getInmateTransferHistory(inmateId, staffId) {
   return rows;
 }
 
+async function updateTransfer({ transferId, transferData, staffUser, ipAddress, userAgent }) {
+  const existing = await getTransferById(transferId, staffUser.staffId);
+  const officerCtx = await resolveAuthenticatedOfficerPrison(staffUser.staffId);
+  const hasDestChange = Boolean(transferData.to_prison_id || transferData.destination);
+
+  let nextToPrisonId = existing.to_prison_id;
+  let nextDestinationName = existing.destination || existing.to_prison || null;
+  if (hasDestChange) {
+    const destPrison = await resolveDestinationPrison(
+      pool,
+      { toPrisonId: transferData.to_prison_id, destination: transferData.destination },
+      existing.from_prison_id
+    );
+    nextToPrisonId = destPrison.prison_id;
+    nextDestinationName = destPrison.prison_name;
+  }
+
+  const nextStatus = transferData.transfer_status
+    ? String(transferData.transfer_status).toUpperCase()
+    : existing.transfer_status;
+  const nextPriority = transferData.priority
+    ? String(transferData.priority).toUpperCase()
+    : existing.priority;
+  const nextRequestDate = transferData.request_date !== undefined
+    ? (transferData.request_date || existing.request_date)
+    : existing.request_date;
+  const nextScheduledDate = transferData.scheduled_date !== undefined
+    ? (transferData.scheduled_date || null)
+    : existing.scheduled_date;
+  const nextRemarks = transferData.remarks !== undefined
+    ? (transferData.remarks || null)
+    : existing.remarks;
+
+  if (nextScheduledDate && nextRequestDate && String(nextScheduledDate).slice(0, 10) < String(nextRequestDate).slice(0, 10)) {
+    throw AppError.validation('Scheduled transfer date cannot be earlier than the transfer date.', [
+      { field: 'scheduled_date', message: 'Scheduled date must be on or after the transfer date.' }
+    ]);
+  }
+  if (['HIGH', 'URGENT'].includes(nextPriority) && (!nextRemarks || nextRemarks.trim().length < 8)) {
+    throw AppError.validation('Provide a clear explanation (at least 8 characters in remarks) for HIGH or URGENT priority transfers.', [
+      { field: 'remarks', message: 'Remarks explanation is required for HIGH or URGENT priority.' }
+    ]);
+  }
+
+  await pool.execute(
+    `UPDATE prison_transfer
+     SET to_prison_id = ?,
+         destination = ?,
+         request_date = ?,
+         scheduled_date = ?,
+         transfer_reason = ?,
+         transfer_status = ?,
+         priority = ?,
+         remarks = ?
+     WHERE transfer_id = ?`,
+    [
+      nextToPrisonId,
+      nextDestinationName,
+      nextRequestDate,
+      nextScheduledDate,
+      transferData.transfer_reason !== undefined ? transferData.transfer_reason.trim() : existing.transfer_reason,
+      TRANSFER_STATUSES.includes(nextStatus) ? nextStatus : existing.transfer_status,
+      TRANSFER_PRIORITIES.includes(nextPriority) ? nextPriority : existing.priority,
+      nextRemarks,
+      transferId
+    ]
+  );
+
+  await logAuditEvent({
+    userId: staffUser.userId,
+    actionType: 'TRANSFER_UPDATED',
+    ipAddress,
+    userAgent,
+    details: { transferId, updatedBy: officerCtx.staff_id, toPrisonId: nextToPrisonId, destination: nextDestinationName, transferStatus: nextStatus }
+  });
+
+  return getTransferById(transferId, officerCtx.staff_id);
+}
+
 module.exports = {
   TRANSFER_STATUSES,
   TRANSFER_PRIORITIES,
@@ -904,6 +1030,7 @@ module.exports = {
   getTransferById,
   getInmateTransferHistory,
   requestTransfer,
+  updateTransfer,
   rejectUnauthorizedApprovalAction,
   scheduleTransfer,
   dispatchTransfer,

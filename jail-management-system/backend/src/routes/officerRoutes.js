@@ -18,7 +18,10 @@ const {
   updateVisitSchema,
   visitFilterQuerySchema,
   createIncidentSchema,
+  updateIncidentSchema,
+  incidentFilterQuerySchema,
   requestTransferSchema,
+  updateTransferSchema,
   scheduleTransferSchema,
   transferActionRemarksSchema,
   transferFilterQuerySchema,
@@ -78,16 +81,19 @@ router.post('/visits/:id/pass', validateParams(idParamSchema), officerController
 router.get('/inmates/:id/visits', validateParams(idParamSchema), officerController.getInmateVisits);
 router.get('/inmates/:id/transfers', validateParams(idParamSchema), officerController.getInmateTransfers);
 
-// Security & Incident Reporting
-router.get('/incidents', validateQuery(paginationQuerySchema), officerController.getIncidents);
+// Security & Incident Reporting (uses existing incident table)
+router.get('/incidents', validateQuery(incidentFilterQuerySchema), officerController.getIncidents);
+router.get('/incidents/:id', validateParams(idParamSchema), officerController.getIncidentById);
 router.post('/incidents', validateBody(createIncidentSchema), officerController.createIncident);
+router.put('/incidents/:id', validateParams(idParamSchema), validateBody(updateIncidentSchema), officerController.updateIncident);
 
-// Transfers Management
+// Transfers Management (simple recording & history)
 router.get('/transfers/lookups', officerController.getTransferLookups);
 router.get('/transfers/statistics', officerController.getTransferStatistics);
 router.get('/transfers', validateQuery(transferFilterQuerySchema), officerController.getTransfers);
 router.get('/transfers/:id', validateParams(idParamSchema), officerController.getTransferById);
 router.post('/transfers', validateBody(requestTransferSchema), officerController.requestTransfer);
+router.put('/transfers/:id', validateParams(idParamSchema), validateBody(updateTransferSchema), officerController.updateTransfer);
 router.patch('/transfers/:id/approve', validateParams(idParamSchema), officerController.approveOrRejectTransfer);
 router.patch('/transfers/:id/reject', validateParams(idParamSchema), officerController.approveOrRejectTransfer);
 router.patch('/transfers/:id/schedule', validateParams(idParamSchema), validateBody(scheduleTransferSchema), officerController.scheduleTransfer);
@@ -101,8 +107,19 @@ router.patch('/tasks/:id', validateParams(idParamSchema), officerController.upda
 router.get('/notifications', officerController.getNotifications);
 router.patch('/notifications/:id/read', validateParams(idParamSchema), officerController.markNotificationRead);
 
-// Rehabilitation Overview & Operational Reports
-router.get('/rehabilitation', officerController.getRehabilitation);
+// Discipline Management & Rehabilitation Management are excluded from Prison Officer access
+router.use('/discipline', (_req, res) => {
+  return res.status(403).json({
+    success: false,
+    message: 'Access denied. Discipline Management is not available to Prison Officers.'
+  });
+});
+router.get('/rehabilitation', (_req, res) => {
+  return res.status(403).json({
+    success: false,
+    message: 'Access denied. Rehabilitation Management is restricted to Rehabilitation Officers.'
+  });
+});
 router.get('/reports', officerController.getReports);
 
 module.exports = router;

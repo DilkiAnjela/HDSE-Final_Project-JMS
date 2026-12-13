@@ -300,45 +300,127 @@ const visitFilterQuerySchema = z.object({
 });
 
 const createIncidentSchema = z.object({
-  inmate_id: z.union([z.string().trim().min(1), z.number().int().positive()]).optional().nullable(),
-  incident_type: z.string().trim().min(1, 'Incident type is required').max(100),
-  severity: z.string().trim().min(1, 'Severity is required'),
-  location: z.string().trim().min(1, 'Incident location is required').max(100),
-  description: z.string().trim().min(1, 'Detailed description is required'),
-  action_taken: z.string().trim().max(500).optional().nullable(),
-  incident_status: z.string().optional().nullable(),
-  remarks: z.string().trim().max(500).optional().nullable()
+  inmate_id: optionalTrimmedString(30),
+  incident_type: z.string().trim().min(1, 'Incident type is required').max(50),
+  incident_date: optionalTrimmedString(20).refine(
+    val => val === null || val === undefined || isValidIsoDate(val),
+    { message: 'Incident date must be a valid YYYY-MM-DD date.' }
+  ),
+  incident_time: optionalTrimmedString(20).refine(
+    val => val === null || val === undefined || /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(val),
+    { message: 'Incident time must be in HH:MM or HH:MM:SS format.' }
+  ),
+  severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'], {
+    message: 'Severity must be LOW, MEDIUM, HIGH, or CRITICAL.'
+  }),
+  location: z.string().trim().min(1, 'Incident location is required').max(150),
+  description: z.string().trim().min(1, 'Detailed description is required').max(4000),
+  action_taken: optionalTrimmedString(2000),
+  investigation_details: optionalTrimmedString(2000),
+  incident_status: z.enum(['REPORTED', 'INVESTIGATING', 'UNDER_REVIEW', 'RESOLVED']).optional().default('REPORTED'),
+  remarks: optionalTrimmedString(2000)
+});
+
+const updateIncidentSchema = z.object({
+  inmate_id: optionalTrimmedString(30),
+  incident_type: z.string().trim().min(1, 'Incident type is required').max(50).optional(),
+  incident_date: optionalTrimmedString(20).refine(
+    val => val === null || val === undefined || isValidIsoDate(val),
+    { message: 'Incident date must be a valid YYYY-MM-DD date.' }
+  ),
+  incident_time: optionalTrimmedString(20).refine(
+    val => val === null || val === undefined || /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(val),
+    { message: 'Incident time must be in HH:MM or HH:MM:SS format.' }
+  ),
+  severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
+  location: z.string().trim().min(1).max(150).optional(),
+  description: z.string().trim().min(1).max(4000).optional(),
+  action_taken: optionalTrimmedString(2000),
+  investigation_details: optionalTrimmedString(2000),
+  incident_status: z.enum(['REPORTED', 'INVESTIGATING', 'UNDER_REVIEW', 'RESOLVED']).optional(),
+  remarks: optionalTrimmedString(2000)
+});
+
+const incidentFilterQuerySchema = z.object({
+  search: z.string().max(100).optional(),
+  incident_type: z.string().max(50).optional(),
+  severity: z.string().max(30).optional(),
+  incident_status: z.string().max(30).optional(),
+  date_from: z.string().max(20).optional(),
+  date_to: z.string().max(20).optional(),
+  page: z.string().regex(/^\d+$/).optional(),
+  limit: z.string().regex(/^\d+$/).optional()
 });
 
 const requestTransferSchema = z.object({
   inmate_id: z.union([z.string().trim().min(1, 'Inmate is required'), z.number().int().positive()]).transform(val => String(val).trim()),
-  to_prison_id: z.union([z.string().trim().min(1, 'Destination prison is required'), z.number().int().positive()]).transform(val => String(val).trim()),
+  destination: z.union([z.string().trim().min(1, 'Destination prison is required').max(255), z.number().int().positive()]).transform(val => String(val).trim()).optional(),
+  to_prison_id: z.union([z.string().trim().min(1, 'Destination prison is required'), z.number().int().positive()]).transform(val => String(val).trim()).optional(),
+  request_date: optionalTrimmedString(20).refine(
+    val => val === null || val === undefined || isValidIsoDate(val),
+    { message: 'Transfer date must be a valid YYYY-MM-DD date.' }
+  ),
   scheduled_date: optionalTrimmedString(20).refine(
     val => val === null || val === undefined || isValidIsoDate(val),
     { message: 'Scheduled date must be a valid YYYY-MM-DD date.' }
   ),
   transfer_reason: z.string().trim().min(3, 'Transfer reason is required').max(255),
+  transfer_status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'SCHEDULED', 'IN_TRANSIT', 'COMPLETED', 'CANCELLED']).optional().default('PENDING'),
   priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT'], {
     message: 'Priority must be LOW, MEDIUM, HIGH, or URGENT.'
   }).optional().default('MEDIUM'),
   remarks: optionalTrimmedString(1000)
 }).superRefine((data, ctx) => {
-  if (data.transfer_reason === 'Other Authorized Reasons') {
+  if (!data.destination && !data.to_prison_id) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      path: ['transfer_reason'],
-      message: 'Please provide a specific explanation for the transfer reason.'
+      path: ['destination'],
+      message: 'Destination prison is required.'
     });
   }
-  if (data.priority === 'HIGH' || data.priority === 'URGENT') {
-    const hasRemarks = Boolean(data.remarks && data.remarks.trim().length >= 8);
-    if (!hasRemarks) {
+  const effectiveTransferDate = data.request_date
+    || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo' }).format(new Date());
+  if (data.scheduled_date && data.scheduled_date < effectiveTransferDate) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['scheduled_date'],
+      message: 'Scheduled transfer date cannot be earlier than the transfer date.'
+    });
+  }
+  if (['HIGH', 'URGENT'].includes(data.priority)) {
+    const remLen = (data.remarks || '').trim().length;
+    if (remLen < 8) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['remarks'],
-        message: 'HIGH and URGENT priority transfer requests require a meaningful explanation in remarks (at least 8 characters).'
+        message: 'Provide a clear explanation (at least 8 characters in remarks) for HIGH or URGENT priority transfers.'
       });
     }
+  }
+});
+
+const updateTransferSchema = z.object({
+  destination: z.union([z.string().trim().min(1).max(255), z.number().int().positive()]).transform(val => String(val).trim()).optional(),
+  to_prison_id: z.union([z.string().trim().min(1), z.number().int().positive()]).transform(val => String(val).trim()).optional(),
+  request_date: optionalTrimmedString(20).refine(
+    val => val === null || val === undefined || isValidIsoDate(val),
+    { message: 'Transfer date must be a valid YYYY-MM-DD date.' }
+  ),
+  scheduled_date: optionalTrimmedString(20).refine(
+    val => val === null || val === undefined || isValidIsoDate(val),
+    { message: 'Scheduled date must be a valid YYYY-MM-DD date.' }
+  ),
+  transfer_reason: z.string().trim().min(3).max(255).optional(),
+  transfer_status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'SCHEDULED', 'IN_TRANSIT', 'COMPLETED', 'CANCELLED']).optional(),
+  priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+  remarks: optionalTrimmedString(1000)
+}).superRefine((data, ctx) => {
+  if (data.request_date && data.scheduled_date && data.scheduled_date < data.request_date) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['scheduled_date'],
+      message: 'Scheduled transfer date cannot be earlier than the transfer date.'
+    });
   }
 });
 
@@ -359,6 +441,7 @@ const transferFilterQuerySchema = z.object({
   transfer_status: z.string().max(100).optional(),
   priority: z.string().max(20).optional(),
   from_prison_id: z.string().max(30).optional(),
+  destination: z.string().max(255).optional(),
   to_prison_id: z.string().max(30).optional(),
   request_date_from: z.string().max(20).optional(),
   request_date_to: z.string().max(20).optional(),
@@ -394,7 +477,10 @@ module.exports = {
   updateVisitSchema,
   visitFilterQuerySchema,
   createIncidentSchema,
+  updateIncidentSchema,
+  incidentFilterQuerySchema,
   requestTransferSchema,
+  updateTransferSchema,
   scheduleTransferSchema,
   transferActionRemarksSchema,
   transferFilterQuerySchema,
