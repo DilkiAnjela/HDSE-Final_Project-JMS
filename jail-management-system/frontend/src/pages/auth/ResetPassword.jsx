@@ -18,8 +18,10 @@ export default function ResetPassword() {
   const [success, setSuccess] = useState(false);
 
   // Token validation state
-  const [isValidatingToken, setIsValidatingToken] = useState(true);
-  const [tokenError, setTokenError] = useState('');
+  const [isValidatingToken, setIsValidatingToken] = useState(Boolean(token));
+  const [tokenError, setTokenError] = useState(() => (
+    token ? '' : 'No password reset token provided. Please request a new link.'
+  ));
   const [tokenInfo, setTokenInfo] = useState(null);
 
   useEffect(() => {
@@ -28,8 +30,6 @@ export default function ResetPassword() {
 
     // Validate the token upon page arrival
     if (!token) {
-      setTokenError('No password reset token provided. Please request a new link.');
-      setIsValidatingToken(false);
       return;
     }
 
@@ -62,7 +62,7 @@ export default function ResetPassword() {
     uppercase: /[A-Z]/.test(password),
     lowercase: /[a-z]/.test(password),
     number: /\d/.test(password),
-    special: /[@$!%*?&#^~_\-+=\[\]{}|:;,.]/.test(password),
+    special: /[@$!%*?&#^~_\-+={}|:;,.[\]]/.test(password),
     match: Boolean(password && confirmPassword && password === confirmPassword)
   }), [password, confirmPassword]);
 

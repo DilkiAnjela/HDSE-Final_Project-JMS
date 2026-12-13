@@ -33,14 +33,12 @@ const BORDER = '#CBD5E0';
 function generateReportPdf(opts) {
   const {
     title, reportType, role, generatedBy, prisonName,
-    dateFrom, dateTo, columns, keys, rows, summary, outputPath
+    dateFrom, dateTo, columns = [], keys = [], rows = [], summary,
+    sections = null, inmateProfile = null, outputPath = null
   } = opts;
 
   return new Promise((resolve, reject) => {
     try {
-      const dir = path.dirname(outputPath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-
       const doc = new PDFDocument({
         size: 'A4',
         layout: columns.length > 5 ? 'landscape' : 'portrait',
@@ -53,8 +51,16 @@ function generateReportPdf(opts) {
         }
       });
 
-      const stream = fs.createWriteStream(outputPath);
-      doc.pipe(stream);
+      const chunks = [];
+      let stream = null;
+      if (outputPath) {
+        const dir = path.dirname(outputPath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        stream = fs.createWriteStream(outputPath);
+        doc.pipe(stream);
+      } else {
+        doc.on('data', (chunk) => chunks.push(chunk));
+      }
 
       const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
@@ -203,24 +209,174 @@ function generateReportPdf(opts) {
         }
       }
 
+      // ───────── Multi-Section Renderer (for Individual Inmate, Full, & Clinical Reports) ─────────
+      function ensureSpace(neededHeight = 60) {
+        if (doc.y + neededHeight > doc.page.height - doc.page.margins.bottom - 35) {
+          doc.addPage();
+          drawHeader();
+        }
+      }
+
+      function drawInmateHeader() {
+        if (!inmateProfile) return;
+        const leftX = doc.page.margins.left;
+        ensureSpace(75);
+        const startY = doc.y;
+        const pName = inmateProfile.fullName || inmateProfile.full_name || 'N/A';
+        const pNum = inmateProfile.inmateNumber || inmateProfile.inmate_number || inmateProfile.inmateId || inmateProfile.inmate_id || 'N/A';
+        const pPrison = inmateProfile.prisonName || inmateProfile.prison_name || 'N/A';
+        const pCell = inmateProfile.currentCell || (inmateProfile.cell_number ? `${inmateProfile.cell_number}${inmateProfile.block ? ` (${inmateProfile.block})` : ''}` : null);
+        const pDob = inmateProfile.dateOfBirth || inmateProfile.date_of_birth || 'N/A';
+        const pNic = inmateProfile.nic || inmateProfile.NIC || null;
+        const pAdm = inmateProfile.admissionDate || inmateProfile.admission_date || null;
+        const pLegal = inmateProfile.legalStatus || inmateProfile.legal_status || null;
+        const pStatus = inmateProfile.inmateStatus || inmateProfile.inmate_status || 'N/A';
+
+        doc.rect(leftX, startY, pageWidth, 16).fill(NAVY);
+        doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#FFFFFF')
+          .text(`SUBJECT INMATE PROFILE: ${pName} (${pNum})`, leftX + 6, startY + 4);
+        doc.y = startY + 20;
+
+        const fields = [
+          ['Inmate Number', pNum],
+          ['Full Name', pName],
+          ['Current Prison', pPrison],
+          ['Gender / DOB', `${inmateProfile.gender || 'N/A'} | ${pDob}`],
+          ...(pCell ? [['Current Cell', pCell]] : []),
+          ...(pNic ? [['NIC', pNic]] : []),
+          ...(pAdm ? [['Admission Date', pAdm]] : []),
+          ['Inmate Status', pLegal ? `${pLegal} | ${pStatus}` : pStatus]
+        ];
+
+        const colW = pageWidth / 2;
+        fields.forEach(([lbl, val], idx) => {
+          const row = Math.floor(idx / 2);
+          const col = idx % 2;
+          const x = leftX + col * colW;
+          const y = doc.y + row * 14;
+          doc.font('Helvetica-Bold').fontSize(7.5).fillColor(TEXT_MID).text(`${lbl}: `, x + 4, y, { continued: true });
+          doc.font('Helvetica').fontSize(7.5).fillColor(TEXT_DARK).text(String(val ?? '—'), { width: colW - 10 });
+        });
+        doc.y += Math.ceil(fields.length / 2) * 14 + 8;
+      }
+
+      function drawSections() {
+        if (!Array.isArray(sections) || sections.length === 0) return false;
+        const leftX = doc.page.margins.left;
+
+        sections.forEach((sec) => {
+          ensureSpace(65);
+          const secY = doc.y;
+          doc.rect(leftX, secY, pageWidth, 15).fill('#1E5A7A');
+          const countLabel = typeof sec.count === 'number' ? ` (${sec.count})` : '';
+          doc.font('Helvetica-Bold').fontSize(8).fillColor('#FFFFFF')
+            .text(`${sec.title || 'Section'}${countLabel}`, leftX + 6, secY + 3.5);
+          doc.y = secY + 19;
+
+          if (sec.restrictedMessage) {
+            doc.font('Helvetica-Oblique').fontSize(8).fillColor(TEXT_MID)
+              .text(sec.restrictedMessage, leftX + 4, doc.y, { width: pageWidth - 8 });
+            doc.y += 14;
+            return;
+          }
+
+          if (Array.isArray(sec.entries) && sec.entries.length > 0) {
+            sec.entries.forEach((entry, idx) => {
+              ensureSpace(55);
+              doc.font('Helvetica-Bold').fontSize(8).fillColor(NAVY)
+                .text(entry.heading || `Record #${idx + 1}`, leftX + 4, doc.y, { width: pageWidth - 8 });
+              doc.y += 2;
+              (entry.fields || []).forEach(([k, v]) => {
+                if (v === null || v === undefined || String(v).trim() === '') return;
+                ensureSpace(16);
+                doc.font('Helvetica-Bold').fontSize(7.5).fillColor(TEXT_MID)
+                  .text(`${k}: `, leftX + 8, doc.y, { continued: true });
+                doc.font('Helvetica').fontSize(7.5).fillColor(TEXT_DARK)
+                  .text(String(v), { width: pageWidth - 16 });
+              });
+              doc.y += 6;
+            });
+            return;
+          }
+
+          const secCols = sec.columns || [];
+          const secKeys = sec.keys || [];
+          const secRows = sec.rows || [];
+
+          if (!secRows.length) {
+            doc.font('Helvetica-Oblique').fontSize(8).fillColor(TEXT_MID)
+              .text(sec.emptyMessage || 'No records available.', leftX + 4, doc.y, { width: pageWidth - 8 });
+            doc.y += 14;
+            return;
+          }
+
+          const colW = pageWidth / Math.max(secCols.length, 1);
+          const headerH = 16;
+          const rowH = 16;
+
+          const drawSecHeader = (yPos) => {
+            doc.rect(leftX, yPos, pageWidth, headerH).fill(NAVY);
+            secCols.forEach((col, i) => {
+              doc.font('Helvetica-Bold').fontSize(6.8).fillColor('#FFFFFF')
+                .text(col, leftX + i * colW + 3, yPos + 4, { width: colW - 6, lineBreak: false });
+            });
+            return yPos + headerH;
+          };
+
+          let curY = drawSecHeader(doc.y);
+          secRows.forEach((row, rIdx) => {
+            if (curY + rowH > doc.page.height - doc.page.margins.bottom - 35) {
+              doc.addPage();
+              drawHeader();
+              curY = drawSecHeader(doc.y);
+            }
+            if (rIdx % 2 === 0) doc.rect(leftX, curY, pageWidth, rowH).fill(LIGHT_GREY);
+            secCols.forEach((_, i) => {
+              let val = row[secKeys[i]];
+              if (val === null || val === undefined || val === '') val = '—';
+              if (val instanceof Date) val = val.toISOString().split('T')[0];
+              if (typeof val === 'object') val = JSON.stringify(val);
+              doc.font('Helvetica').fontSize(6.8).fillColor(TEXT_DARK)
+                .text(String(val).substring(0, 48), leftX + i * colW + 3, curY + 4, { width: colW - 6, lineBreak: false });
+            });
+            curY += rowH;
+          });
+          doc.y = curY + 10;
+        });
+
+        return true;
+      }
+
       // ───────── Render ─────────
       drawHeader();
       drawMeta();
+      drawInmateHeader();
       drawSummary();
-      drawTable();
+      const renderedSections = drawSections();
+      if (!renderedSections) {
+        drawTable();
+      }
 
       // Record count
       doc.font('Helvetica').fontSize(8).fillColor(TEXT_MID)
         .text(`Total Records: ${rows.length}`, doc.page.margins.left, doc.y + 4);
 
       drawFooter();
-      doc.end();
 
-      stream.on('finish', () => {
-        const range = doc.bufferedPageRange();
-        resolve({ filePath: outputPath, pageCount: range.count });
-      });
-      stream.on('error', reject);
+      if (stream) {
+        stream.on('finish', () => {
+          const range = doc.bufferedPageRange();
+          resolve({ filePath: outputPath, pageCount: range.count });
+        });
+        stream.on('error', reject);
+      } else {
+        doc.on('end', () => {
+          const range = doc.bufferedPageRange();
+          resolve({ buffer: Buffer.concat(chunks), pageCount: range.count });
+        });
+      }
+
+      doc.end();
     } catch (err) {
       reject(err);
     }

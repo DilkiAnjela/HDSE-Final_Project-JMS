@@ -301,7 +301,7 @@ async function listStaff({
       s.designation, s.department, s.prison_id, p.prison_name, p.prison_code,
       s.phone, s.email, s.date_joined, s.status AS employment_status,
       u.user_id, u.username, u.role, u.account_status, u.two_factor_enabled,
-      u.locked_until, u.last_login
+      u.locked_until, TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS lockout_remaining_seconds, u.last_login
     FROM staff s
     LEFT JOIN useraccount u ON s.staff_id = u.staff_id
     LEFT JOIN prison p ON s.prison_id = p.prison_id

@@ -6,11 +6,11 @@ import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import {
   ArrowLeft, Save, AlertCircle,
-  CheckCircle2, ShieldCheck, Info
+  CheckCircle2, Info
 } from 'lucide-react';
 import {
   DEPARTMENT_OPTIONS, DESIGNATION_OPTIONS, GENDER_OPTIONS,
-  EMPLOYMENT_STATUS_OPTIONS, ROLE_OPTIONS
+  EMPLOYMENT_STATUS_OPTIONS
 } from '../../utils/constants';
 import FieldError from '../../components/common/FieldError';
 import { validateEmail, validatePhone } from '../../utils/validation';
@@ -49,7 +49,6 @@ export default function StaffForm() {
 
   useEffect(() => {
     let ignore = false;
-    setLoadingPrisons(true);
     prisonApi.getAll({ limit: 100 })
       .then((res) => {
         if (!ignore && res.data?.success && Array.isArray(res.data.data)) {
@@ -166,7 +165,7 @@ export default function StaffForm() {
         setSuccess('Staff record updated successfully');
         setTimeout(() => navigate('/admin/staff'), 1200);
       } else {
-        await staffApi.create({
+        const res = await staffApi.create({
           staff_number: formData.staff_number,
           full_name: formData.full_name,
           NIC: formData.NIC,
@@ -183,10 +182,13 @@ export default function StaffForm() {
           username: formData.createAccount ? formData.username : undefined,
           role: formData.createAccount ? formData.role : undefined
         });
+        const createdData = res.data?.data || {};
+        const staffCode = createdData.staffId ? ` (${createdData.staffId})` : '';
+        const accountCode = createdData.account?.userId ? ` · User ID: ${createdData.account.userId}` : '';
         setSuccess(
           formData.createAccount
-            ? 'Staff member and login account created! Activation instructions prepared.'
-            : 'Staff member registered successfully'
+            ? `Staff member${staffCode} and login account${accountCode} created! Activation instructions prepared.`
+            : `Staff member registered successfully${staffCode}.`
         );
         setTimeout(() => navigate('/admin/staff'), 1500);
       }

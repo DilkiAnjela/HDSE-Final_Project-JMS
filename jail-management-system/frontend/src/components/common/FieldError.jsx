@@ -1,5 +1,3 @@
-import React from 'react';
-
 /**
  * Reusable inline field validation error component
  */

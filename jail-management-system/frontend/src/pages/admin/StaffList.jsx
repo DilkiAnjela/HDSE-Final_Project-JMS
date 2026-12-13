@@ -82,7 +82,11 @@ export default function StaffList() {
   }, [search, prisonFilter, department, designation, status, accountAvailability]);
 
   useEffect(() => {
-    fetchStaff(1);
+    let mounted = true;
+    Promise.resolve().then(() => {
+      if (mounted) fetchStaff(1);
+    });
+    return () => { mounted = false; };
   }, [fetchStaff]);
 
   const handleViewStaff = async (staffId) => {
@@ -363,7 +367,7 @@ export default function StaffList() {
                             {ROLE_LABELS[s.role] || s.role}
                           </div>
                           <div className="mt-1">
-                            {s.locked_until && new Date(s.locked_until) > new Date() ? (
+                            {(s.lockout_remaining_seconds !== undefined ? Number(s.lockout_remaining_seconds) > 0 : (s.locked_until && new Date(s.locked_until) > new Date())) ? (
                               <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-red-50 text-red-700 border border-red-200">
                                 Locked Account
                               </span>

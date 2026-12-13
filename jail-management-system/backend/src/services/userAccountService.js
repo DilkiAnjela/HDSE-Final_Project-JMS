@@ -232,6 +232,7 @@ async function listUserAccounts({ search = '', role = '', status = '', prison_id
     SELECT 
       u.user_id, u.user_code, u.staff_id, u.username, u.role, u.account_status,
       u.two_factor_enabled, u.failed_login_attempts, u.locked_until,
+      TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS lockout_remaining_seconds,
       u.last_login, u.created_at, u.updated_at,
       s.staff_number, s.full_name, s.NIC, s.designation, s.department,
       s.prison_id, p.prison_name, p.prison_code, s.email, s.phone,
@@ -250,7 +251,8 @@ async function listUserAccounts({ search = '', role = '', status = '', prison_id
   return {
     data: rows.map(r => ({
       ...r,
-      two_factor_enabled: Boolean(r.two_factor_enabled)
+      two_factor_enabled: Boolean(r.two_factor_enabled),
+      is_locked: Boolean(r.locked_until && Number(r.lockout_remaining_seconds || 0) > 0)
     })),
     summary: {
       totalAccounts: Number(sRow.totalAccounts || 0),
@@ -409,7 +411,11 @@ async function updateUserRole(userId, newRole, adminUser, ipAddress, userAgent) 
 /**
  * Updates status of a user account (SUSPENDED, DISABLED, ACTIVE, or unlock)
  */
-async function updateUserStatus(userId, { account_status, unlock = false }, adminUser, ipAddress, userAgent) {
+async function updateUserStatus(userId, { account_status, unlock = false, reason = null }, adminUser, ipAddress, userAgent) {
+  if (unlock && !account_status) {
+    return unlockUserAccount(userId, reason, adminUser, ipAddress, userAgent);
+  }
+
   // Fetch current user account state to validate transition
   const currentUser = await getUserAccountById(userId);
   if (!currentUser) {
@@ -494,7 +500,86 @@ async function updateUserStatus(userId, { account_status, unlock = false }, admi
     actionType: auditAction,
     ipAddress,
     userAgent,
-    details: { targetUserId: userId, previousStatus: currentUser.account_status, account_status, unlocked: unlock }
+    details: { targetUserId: userId, username: currentUser.username, previousStatus: currentUser.account_status, account_status, unlocked: unlock, reason: reason || null }
+  });
+
+  return await getUserAccountById(userId);
+}
+
+/**
+ * Unlocks an account locked due to failed login attempts (SYSTEM_ADMIN only)
+ * Preserves existing account_status, role, password_hash, 2FA secrets, and staff relationship.
+ * Never reactivates intentionally SUSPENDED or DISABLED accounts.
+ */
+async function unlockUserAccount(userId, reason = null, adminUser, ipAddress, userAgent) {
+  if (!adminUser || adminUser.role !== 'SYSTEM_ADMIN') {
+    const error = new Error('Only System Administrators are authorized to unlock user accounts.');
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const connection = await pool.getConnection();
+  let previousFailedAttempts = 0;
+  let previousLockedUntil = null;
+  let username = '';
+  let preservedStatus = '';
+
+  try {
+    await connection.beginTransaction();
+
+    const [rows] = await connection.query(
+      'SELECT user_id, username, account_status, failed_login_attempts, locked_until FROM useraccount WHERE user_id = ? FOR UPDATE',
+      [userId]
+    );
+    if (rows.length === 0) {
+      const error = new Error('User account not found');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const current = rows[0];
+    if (['DISABLED', 'SUSPENDED'].includes(current.account_status)) {
+      const error = new Error(
+        `Account '${current.username}' is ${current.account_status}. Administrative suspension/deactivation must be restored explicitly using Activate Account.`
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+
+    previousFailedAttempts = Number(current.failed_login_attempts || 0);
+    previousLockedUntil = current.locked_until;
+    username = current.username;
+    preservedStatus = current.account_status;
+
+    await connection.execute(
+      `UPDATE useraccount
+       SET failed_login_attempts = 0, locked_until = NULL, updated_at = NOW()
+       WHERE user_id = ?`,
+      [userId]
+    );
+
+    await connection.commit();
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
+
+  await logAuditEvent({
+    userId: adminUser.userId,
+    actionType: 'ACCOUNT_UNLOCKED',
+    ipAddress,
+    userAgent,
+    details: {
+      targetUserId: userId,
+      username,
+      action: 'UNLOCK_ACCOUNT',
+      previousFailedAttempts,
+      previousLockedUntil,
+      preservedAccountStatus: preservedStatus,
+      reason: reason || 'Administrative unlock following failed login attempt lockout'
+    }
   });
 
   return await getUserAccountById(userId);
@@ -625,6 +710,7 @@ module.exports = {
   updateUserAccount,
   updateUserRole,
   updateUserStatus,
+  unlockUserAccount,
   resendActivationInvitation,
   initiateMfaRecoveryByAdmin,
   initiatePasswordResetByAdmin

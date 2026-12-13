@@ -67,7 +67,7 @@ class ErrorBoundary extends React.Component {
               </button>
             </div>
 
-            {process.env.NODE_ENV !== 'production' && this.state.error && (
+            {import.meta.env.DEV && this.state.error && (
               <details className="mt-4 text-left bg-slate-50 p-4 rounded-lg border border-slate-200 text-xs text-slate-700 font-mono">
                 <summary className="cursor-pointer font-semibold text-red-600 mb-2">
                   Technical Diagnostics (Developer Mode)

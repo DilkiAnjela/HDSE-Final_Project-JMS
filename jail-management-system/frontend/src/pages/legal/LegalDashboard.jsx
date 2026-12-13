@@ -3,506 +3,908 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
+import ConfirmDialog from '../../components/common/ConfirmDialog';
 import { legalApi } from '../../api/legalApi';
+import reportApi from '../../api/reportApi';
+import { toast } from 'sonner';
 import {
-  Scale, FileText, Calendar, ScrollText, Award, FileCheck, CheckSquare,
-  BarChart3, Bell, Search, Plus, CheckCircle2, AlertCircle, RefreshCw,
-  X, Clock, Building2, User, Shield, ArrowRight, Download, Filter,
-  Phone, Mail, Check, AlertTriangle, Eye, Briefcase
+  Scale, FileText, Calendar, ScrollText, BarChart3, Users,
+  Search, Plus, CheckCircle2, AlertCircle, RefreshCw, X, Clock,
+  Building2, Shield, Download, Eye,
+  Printer, FileSpreadsheet, FileDown, FolderOpen
 } from 'lucide-react';
+import {
+  CASE_STATUS_OPTIONS, CASE_TYPE_OPTIONS, PRIORITY_OPTIONS,
+  HEARING_STATUS_OPTIONS, DOCUMENT_TYPE_OPTIONS, DOCUMENT_STATUS_OPTIONS,
+  LEGAL_REPORT_TYPES, ALLOWED_UPLOAD_EXTENSIONS, ALLOWED_UPLOAD_MIMES, MAX_UPLOAD_BYTES,
+  formatDate, formatDateInput, formatFileSize, formatEnumLabel,
+  getCaseStatusBadge, getPriorityBadge, getHearingStatusBadge, getDocumentStatusBadge
+} from './legalConstants';
+import {
+  CaseFormModal, CaseDossierModal,
+  HearingFormModal, HearingDetailModal,
+  DocumentUploadModal, DocumentPreviewModal,
+  InmateDossierModal
+} from './LegalModals';
+
+const EMPTY_CASE_FORM = {
+  inmate_id: '',
+  case_number: '',
+  court_name: '',
+  court_location: '',
+  case_type: 'MAGISTRATE_COURT',
+  case_category: 'CRIMINAL',
+  prosecuting_agency: 'Sri Lanka Police Department',
+  offence: '',
+  case_description: '',
+  filing_date: new Date().toISOString().split('T')[0],
+  next_hearing_date: '',
+  legal_status: 'PENDING_HEARING',
+  bail_status: 'NOT_APPLICABLE',
+  bail_amount: '0',
+  case_status: 'OPEN',
+  priority: 'MEDIUM',
+  sentence_details: '',
+  remarks: ''
+};
+
+const EMPTY_HEARING_FORM = {
+  case_id: '',
+  hearing_date: new Date().toISOString().split('T')[0],
+  hearing_time: '09:30',
+  court_name: '',
+  court_room: 'Court Room 01',
+  judge_name: '',
+  hearing_type: 'TRIAL',
+  hearing_status: 'SCHEDULED',
+  escort_required: true,
+  attendance_required: 'PHYSICAL',
+  outcome: '',
+  next_hearing_date: '',
+  remarks: ''
+};
+
+const EMPTY_DOC_FORM = {
+  inmate_id: '',
+  case_id: '',
+  document_type: 'COURT_ORDER',
+  title: '',
+  verification_status: 'VERIFIED',
+  remarks: ''
+};
 
 export default function LegalDashboard() {
   const { user } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
-  // Parse URL search params for active tab and filters
   const searchParams = new URLSearchParams(location.search);
-  const tabFromUrl = searchParams.get('tab') || 'overview';
-  const docTypeFromUrl = searchParams.get('filter') || '';
+  const rawTab = searchParams.get('tab') || 'overview';
+  const activeTab = ['overview', 'records', 'cases', 'hearings', 'documents', 'reports'].includes(rawTab)
+    ? rawTab
+    : 'overview';
+  const statusFromUrl = searchParams.get('status') || '';
+  const scopeFromUrl = searchParams.get('scope') || '';
+  const filterFromUrl = searchParams.get('filter') || '';
 
-  const [activeTab, setActiveTab] = useState(tabFromUrl);
+  const [officerProfile, setOfficerProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [tabLoading, setTabLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
 
-  // 1. Statistics State (8 Cards)
+  // 6 Real Summary KPIs (+ supplementary metrics)
   const [stats, setStats] = useState({
+    totalLegalCases: 0,
     totalActiveCases: 0,
     pendingCourtHearings: 0,
-    hearingsToday: 0,
     upcomingCourtHearings: 0,
-    pendingCourtOrders: 0,
-    casesRequiringReview: 0,
-    pendingLegalDocuments: 0,
-    recentlyUpdatedCases: 0
+    completedCases: 0,
+    totalLegalDocuments: 0,
+    overdueHearings: 0,
+    hearingsToday: 0,
+    pendingLegalDocuments: 0
   });
 
-  // 2. Overview Data
+  // Overview snapshots
   const [overview, setOverview] = useState({
     todayHearings: [],
     upcomingHearings: [],
+    recentCases: [],
     urgentCases: [],
-    recentDocuments: [],
-    activeRepresentations: []
+    recentDocuments: []
   });
 
-  // 3. Legal Cases State
-  const [cases, setCases] = useState([]);
-  const [casesPagination, setCasesPagination] = useState({ total: 0, page: 1, totalPages: 1 });
-  const [caseSearch, setCaseSearch] = useState('');
-  const [caseStatusFilter, setCaseStatusFilter] = useState('');
-  const [selectedCase, setSelectedCase] = useState(null);
+  // Selector caches for authorized prison inmates & cases
+  const [inmatesLookup, setInmatesLookup] = useState([]);
+  const [casesLookup, setCasesLookup] = useState([]);
 
-  // 4. Court Hearings State
-  const [hearings, setHearings] = useState([]);
-  const [hearingSearch, setHearingSearch] = useState('');
-  const [hearingStatusFilter, setHearingStatusFilter] = useState('');
-  const [hearingDateFilter, setHearingDateFilter] = useState('');
-  const [selectedHearing, setSelectedHearing] = useState(null);
-
-  // 5. Legal Documents State
-  const [documents, setDocuments] = useState([]);
-  const [docTypeFilter, setDocTypeFilter] = useState(docTypeFromUrl);
-  const [docStatusFilter, setDocStatusFilter] = useState('');
-  const [docSearch, setDocSearch] = useState('');
-
-  // 6. Sentence & Release Records
-  const [sentences, setSentences] = useState([]);
-  const [sentenceSearch, setSentenceSearch] = useState('');
-
-  // 9. Reports State
-  const [reportType, setReportType] = useState('CASES_BY_STATUS');
-  const [reportData, setReportData] = useState(null);
-
-  // 10. Prisoner Legal Records State
+  // Tab 1: Inmate Legal Records
   const [prisonerRecords, setPrisonerRecords] = useState([]);
   const [prisonerSearch, setPrisonerSearch] = useState('');
   const [prisonerStatusFilter, setPrisonerStatusFilter] = useState('');
   const [prisonerPagination, setPrisonerPagination] = useState({ total: 0, page: 1, totalPages: 1 });
+  const [inmateDossier, setInmateDossier] = useState(null);
+  const [loadingInmateDossier, setLoadingInmateDossier] = useState(false);
 
-  // 11. Case Updates State
-  const [caseUpdates, setCaseUpdates] = useState([]);
+  // Tab 2: Court Cases
+  const [cases, setCases] = useState([]);
+  const [casesPagination, setCasesPagination] = useState({ total: 0, page: 1, totalPages: 1 });
+  const [caseSearch, setCaseSearch] = useState('');
+  const [caseStatusFilter, setCaseStatusFilter] = useState(statusFromUrl);
+  const [caseTypeFilter, setCaseTypeFilter] = useState('');
+  const [casePriorityFilter, setCasePriorityFilter] = useState('');
+  const [selectedCase, setSelectedCase] = useState(null);
+  const [loadingCaseDossier, setLoadingCaseDossier] = useState(false);
 
-  // Modals State
-  const [showCaseModal, setShowCaseModal] = useState(false);
-  const [newCase, setNewCase] = useState({
-    inmate_id: '',
-    case_number: '',
-    court_name: 'High Court of Colombo',
-    court_location: 'Hulftsdorp, Colombo 12',
-    case_type: 'HIGH_COURT',
-    case_category: 'CRIMINAL',
-    prosecuting_agency: 'Attorney General Department / Police',
-    offence: '',
-    case_description: '',
-    filing_date: new Date().toISOString().split('T')[0],
-    next_hearing_date: '',
-    legal_status: 'TRIAL_IN_PROGRESS',
-    bail_status: 'NOT_APPLICABLE',
-    bail_amount: '',
-    case_status: 'OPEN',
-    priority: 'MEDIUM',
-    remarks: ''
-  });
+  // Tab 3: Court Hearings
+  const [hearings, setHearings] = useState([]);
+  const [hearingsPagination, setHearingsPagination] = useState({ total: 0, page: 1, totalPages: 1 });
+  const [hearingSearch, setHearingSearch] = useState('');
+  const [hearingDateFilter, setHearingDateFilter] = useState('');
+  const [hearingStatusFilter, setHearingStatusFilter] = useState(activeTab === 'hearings' ? statusFromUrl : '');
+  const [hearingScopeFilter, setHearingScopeFilter] = useState(activeTab === 'hearings' ? scopeFromUrl : '');
+  const [selectedHearingDetail, setSelectedHearingDetail] = useState(null);
+  const [loadingHearingDetail, setLoadingHearingDetail] = useState(false);
 
-  const [showHearingModal, setShowHearingModal] = useState(false);
-  const [newHearing, setNewHearing] = useState({
-    case_id: '',
-    hearing_date: new Date().toISOString().split('T')[0],
-    hearing_time: '09:30',
-    court_name: 'High Court of Colombo',
-    court_room: 'Court Room 01',
-    judge_name: '',
-    hearing_type: 'TRIAL',
-    escort_required: true,
-    attendance_required: 'PHYSICAL',
-    remarks: ''
-  });
+  // Tab 4: Legal Documents
+  const [documents, setDocuments] = useState([]);
+  const [documentsPagination, setDocumentsPagination] = useState({ total: 0, page: 1, totalPages: 1 });
+  const [docSearch, setDocSearch] = useState('');
+  const [docTypeFilter, setDocTypeFilter] = useState(filterFromUrl);
+  const [docStatusFilter, setDocStatusFilter] = useState('');
+  const [previewDoc, setPreviewDoc] = useState(null);
+  const [previewState, setPreviewState] = useState({ loading: false, type: null, url: null, text: '', error: '' });
 
-  const [showOutcomeModal, setShowOutcomeModal] = useState(false);
-  const [outcomeData, setOutcomeData] = useState({
-    hearing_status: 'COMPLETED',
-    outcome: '',
-    next_hearing_date: '',
-    remarks: ''
-  });
+  // Tab 5: Legal Reports
+  const [reportType, setReportType] = useState('LEGAL_CASE_SUMMARY');
+  const [reportStartDate, setReportStartDate] = useState('');
+  const [reportEndDate, setReportEndDate] = useState('');
+  const [reportData, setReportData] = useState(null);
+  const [loadingReport, setLoadingReport] = useState(false);
+  const [exportingReport, setExportingReport] = useState(false);
 
-  const [showDocModal, setShowDocModal] = useState(false);
-  const [newDoc, setNewDoc] = useState({
-    inmate_id: '',
-    case_id: '',
-    document_type: 'COURT_ORDER',
+  // Modals
+  const [caseModal, setCaseModal] = useState({ open: false, isEdit: false, editId: null });
+  const [caseForm, setCaseForm] = useState(EMPTY_CASE_FORM);
+  const [submittingCase, setSubmittingCase] = useState(false);
+
+  const [hearingModal, setHearingModal] = useState({ open: false, isEdit: false, editId: null });
+  const [hearingForm, setHearingForm] = useState(EMPTY_HEARING_FORM);
+  const [submittingHearing, setSubmittingHearing] = useState(false);
+
+  const [docModalOpen, setDocModalOpen] = useState(false);
+  const [docForm, setDocForm] = useState(EMPTY_DOC_FORM);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [fileError, setFileError] = useState('');
+  const [submittingDoc, setSubmittingDoc] = useState(false);
+
+  // Confirmation Dialog
+  const [confirmState, setConfirmState] = useState({
+    isOpen: false,
     title: '',
-    verification_status: 'VERIFIED',
-    remarks: ''
+    message: '',
+    confirmText: 'Confirm',
+    variant: 'primary',
+    onConfirm: null
   });
 
-  const [showRepModal, setShowRepModal] = useState(false);
-  const [newRep, setNewRep] = useState({
-    inmate_id: '',
-    case_id: '',
-    representative_name: '',
-    representation_type: 'PRIVATE_COUNSEL',
-    firm_organization: '',
-    bar_registration_number: '',
-    contact_phone: '',
-    contact_email: '',
-    appointment_date: new Date().toISOString().split('T')[0],
-    status: 'ACTIVE',
-    consultation_notes: ''
-  });
-
-  // Sync tab with URL parameter changes
-  useEffect(() => {
-    if (tabFromUrl && tabFromUrl !== activeTab) {
-      setActiveTab(tabFromUrl);
+  const navigateToTab = (tabKey, extraQuery = {}) => {
+    const qs = new URLSearchParams();
+    if (tabKey && tabKey !== 'overview') qs.set('tab', tabKey);
+    Object.entries(extraQuery).forEach(([k, v]) => {
+      if (v) qs.set(k, v);
+    });
+    if (tabKey === 'cases') {
+      setCaseStatusFilter(extraQuery.status || '');
+    } else if (tabKey === 'hearings') {
+      setHearingStatusFilter(extraQuery.status || '');
+      setHearingScopeFilter(extraQuery.scope || '');
+    } else if (tabKey === 'documents') {
+      setDocTypeFilter(extraQuery.filter || '');
     }
-    if (docTypeFromUrl) {
-      setDocTypeFilter(docTypeFromUrl);
-    }
-  }, [tabFromUrl, docTypeFromUrl]);
+    const queryStr = qs.toString();
+    navigate(queryStr ? `/legal/dashboard?${queryStr}` : '/legal/dashboard', { replace: true });
+  };
 
-  // Load Dashboard Stats & Overview
-  const fetchDashboardStats = useCallback(async () => {
+  // Load main overview, stats, officer profile, and dropdown lookups
+  const fetchOverviewAndContext = useCallback(async () => {
+    setError('');
     try {
-      const [statsRes, overviewRes] = await Promise.all([
-        legalApi.getStatistics().catch(() => ({ data: { success: false } })),
-        legalApi.getOverview().catch(() => ({ data: { success: false } }))
+      const [statsRes, overviewRes, profileRes, inmatesRes, casesRes] = await Promise.all([
+        legalApi.getStatistics(),
+        legalApi.getOverview(),
+        legalApi.getProfile().catch(() => ({ data: { success: false } })),
+        legalApi.getPrisonerLegalRecords({ page: 1, limit: 100 }).catch(() => ({ data: { success: false } })),
+        legalApi.getCases({ page: 1, limit: 100 }).catch(() => ({ data: { success: false } }))
       ]);
 
-      if (statsRes.data?.success) {
-        setStats(statsRes.data.data);
-      }
-      if (overviewRes.data?.success) {
-        setOverview(overviewRes.data.data);
-      }
+      if (statsRes.data?.success) setStats(statsRes.data.data);
+      if (overviewRes.data?.success) setOverview(overviewRes.data.data);
+      if (profileRes.data?.success) setOfficerProfile(profileRes.data.data);
+      if (inmatesRes.data?.success) setInmatesLookup(inmatesRes.data.data || []);
+      if (casesRes.data?.success) setCasesLookup(casesRes.data.data || []);
     } catch (err) {
-      setError(err.message || 'Failed to load legal statistics');
+      const msg = err.message || 'Failed to load Legal Officer dashboard data.';
+      setError(msg);
+      toast.error(msg);
     }
   }, []);
 
-  // Tab Data Fetcher
-  const fetchTabData = useCallback(async (tab) => {
+  const fetchRecordsTab = useCallback(async (page = 1) => {
+    setTabLoading(true);
     try {
-      if (tab === 'cases') {
-        const res = await legalApi.getCases({
-          search: caseSearch,
-          status: caseStatusFilter,
-          page: casesPagination.page,
-          limit: 10
-        });
-        if (res.data?.success) {
-          setCases(res.data.data);
-          setCasesPagination(res.data.pagination);
-        }
-      } else if (tab === 'hearings') {
-        const res = await legalApi.getHearings({
-          search: hearingSearch,
-          status: hearingStatusFilter,
-          date: hearingDateFilter
-        });
-        if (res.data?.success) setHearings(res.data.data);
-      } else if (tab === 'documents') {
-        const res = await legalApi.getDocuments({
-          type: docTypeFilter,
-          status: docStatusFilter,
-          search: docSearch
-        });
-        if (res.data?.success) setDocuments(res.data.data);
-      } else if (tab === 'sentences') {
-        const res = await legalApi.getSentences({ search: sentenceSearch });
-        if (res.data?.success) setSentences(res.data.data);
-      } else if (tab === 'legalaid') {
-        const res = await legalApi.getRepresentations({ search: repSearch, status: repStatusFilter });
-        if (res.data?.success) setRepresentations(res.data.data);
-      } else if (tab === 'tasks') {
-        const res = await legalApi.getTasks();
-        if (res.data?.success) setTasks(res.data.data);
-      } else if (tab === 'notifications') {
-        const res = await legalApi.getNotifications();
-        if (res.data?.success) setNotifications(res.data.data);
-      } else if (tab === 'reports') {
-        const res = await legalApi.getReports({ type: reportType });
-        if (res.data?.success) setReportData(res.data.data);
-      } else if (tab === 'records') {
-        const res = await legalApi.getPrisonerLegalRecords({
-          search: prisonerSearch,
-          legal_status: prisonerStatusFilter,
-          page: prisonerPagination.page,
-          limit: 15
-        });
-        if (res.data?.success) {
-          setPrisonerRecords(res.data.data);
-          setPrisonerPagination(res.data.pagination);
-        }
-      } else if (tab === 'updates') {
-        const res = await legalApi.getCaseUpdates({ limit: 30 });
-        if (res.data?.success) setCaseUpdates(res.data.data);
+      const res = await legalApi.getPrisonerLegalRecords({
+        search: prisonerSearch,
+        legal_status: prisonerStatusFilter,
+        page,
+        limit: 12
+      });
+      if (res.data?.success) {
+        setPrisonerRecords(res.data.data || []);
+        setPrisonerPagination(res.data.pagination || { total: 0, page: 1, totalPages: 1 });
       }
     } catch (err) {
-      setError(err.message || `Failed to fetch data for ${tab}`);
+      toast.error(err.message || 'Failed to load inmate legal records.');
+    } finally {
+      setTabLoading(false);
     }
-  }, [
-    caseSearch, caseStatusFilter, casesPagination.page,
-    hearingSearch, hearingStatusFilter, hearingDateFilter,
-    docTypeFilter, docStatusFilter, docSearch,
-    sentenceSearch, reportType,
-    prisonerSearch, prisonerStatusFilter, prisonerPagination.page
-  ]);
+  }, [prisonerSearch, prisonerStatusFilter]);
+
+  const fetchCasesTab = useCallback(async (page = 1) => {
+    setTabLoading(true);
+    try {
+      const res = await legalApi.getCases({
+        search: caseSearch,
+        status: caseStatusFilter,
+        case_type: caseTypeFilter,
+        priority: casePriorityFilter,
+        page,
+        limit: 12
+      });
+      if (res.data?.success) {
+        setCases(res.data.data || []);
+        setCasesPagination(res.data.pagination || { total: 0, page: 1, totalPages: 1 });
+      }
+    } catch (err) {
+      toast.error(err.message || 'Failed to load court cases.');
+    } finally {
+      setTabLoading(false);
+    }
+  }, [caseSearch, caseStatusFilter, caseTypeFilter, casePriorityFilter]);
+
+  const fetchHearingsTab = useCallback(async (page = 1) => {
+    setTabLoading(true);
+    try {
+      const res = await legalApi.getHearings({
+        search: hearingSearch,
+        date: hearingDateFilter,
+        status: hearingStatusFilter,
+        scope: hearingScopeFilter,
+        page,
+        limit: 12
+      });
+      if (res.data?.success) {
+        setHearings(res.data.data || []);
+        setHearingsPagination(res.data.pagination || { total: 0, page: 1, totalPages: 1 });
+      }
+    } catch (err) {
+      toast.error(err.message || 'Failed to load court hearings.');
+    } finally {
+      setTabLoading(false);
+    }
+  }, [hearingSearch, hearingDateFilter, hearingStatusFilter, hearingScopeFilter]);
+
+  const fetchDocumentsTab = useCallback(async (page = 1) => {
+    setTabLoading(true);
+    try {
+      const res = await legalApi.getDocuments({
+        search: docSearch,
+        type: docTypeFilter,
+        status: docStatusFilter,
+        page,
+        limit: 12
+      });
+      if (res.data?.success) {
+        setDocuments(res.data.data || []);
+        setDocumentsPagination(res.data.pagination || { total: 0, page: 1, totalPages: 1 });
+      }
+    } catch (err) {
+      toast.error(err.message || 'Failed to load legal documents.');
+    } finally {
+      setTabLoading(false);
+    }
+  }, [docSearch, docTypeFilter, docStatusFilter]);
+
+  const fetchReportTab = useCallback(async () => {
+    setLoadingReport(true);
+    try {
+      const res = await legalApi.getReports({
+        type: reportType,
+        startDate: reportStartDate || undefined,
+        endDate: reportEndDate || undefined
+      });
+      if (res.data?.success) {
+        setReportData(res.data.data);
+      }
+    } catch (err) {
+      toast.error(err.message || 'Failed to generate legal report.');
+    } finally {
+      setLoadingReport(false);
+    }
+  }, [reportType, reportStartDate, reportEndDate]);
 
   useEffect(() => {
     let mounted = true;
-    setLoading(true);
-    fetchDashboardStats().finally(() => {
-      if (mounted) setLoading(false);
+    Promise.resolve().then(() => {
+      if (!mounted) return;
+      setLoading(true);
+      fetchOverviewAndContext().finally(() => {
+        if (mounted) setLoading(false);
+      });
     });
     return () => { mounted = false; };
-  }, [fetchDashboardStats]);
+  }, [fetchOverviewAndContext]);
 
   useEffect(() => {
-    if (activeTab !== 'overview') {
-      fetchTabData(activeTab);
-    }
-  }, [activeTab, fetchTabData]);
+    let mounted = true;
+    Promise.resolve().then(() => {
+      if (!mounted) return;
+      if (rawTab === 'cases') setCaseStatusFilter(statusFromUrl);
+      if (rawTab === 'hearings') {
+        setHearingStatusFilter(statusFromUrl);
+        setHearingScopeFilter(scopeFromUrl);
+      }
+      if (rawTab === 'documents') setDocTypeFilter(filterFromUrl);
+    });
+    return () => { mounted = false; };
+  }, [rawTab, statusFromUrl, scopeFromUrl, filterFromUrl]);
+
+  useEffect(() => {
+    let mounted = true;
+    Promise.resolve().then(() => {
+      if (!mounted) return;
+      if (activeTab === 'records') fetchRecordsTab(1);
+      else if (activeTab === 'cases') fetchCasesTab(1);
+      else if (activeTab === 'hearings') fetchHearingsTab(1);
+      else if (activeTab === 'documents') fetchDocumentsTab(1);
+      else if (activeTab === 'reports') fetchReportTab();
+    });
+    return () => { mounted = false; };
+  }, [activeTab, fetchRecordsTab, fetchCasesTab, fetchHearingsTab, fetchDocumentsTab, fetchReportTab]);
+
+  // Clean up object URLs on preview close
+  useEffect(() => {
+    return () => {
+      if (previewState.url) URL.revokeObjectURL(previewState.url);
+    };
+  }, [previewState.url]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    setError('');
-    await fetchDashboardStats();
-    if (activeTab !== 'overview') {
-      await fetchTabData(activeTab);
-    }
+    await fetchOverviewAndContext();
+    if (activeTab === 'records') await fetchRecordsTab(prisonerPagination.page);
+    else if (activeTab === 'cases') await fetchCasesTab(casesPagination.page);
+    else if (activeTab === 'hearings') await fetchHearingsTab(hearingsPagination.page);
+    else if (activeTab === 'documents') await fetchDocumentsTab(documentsPagination.page);
+    else if (activeTab === 'reports') await fetchReportTab();
     setRefreshing(false);
+    toast.success('Legal records synchronized.');
   };
 
-  const handleTabChange = (newTab) => {
-    setActiveTab(newTab);
-    navigate(`/legal/dashboard?tab=${newTab}`, { replace: true });
-  };
-
-  // Submit Handlers
-  const handleCreateCase = async (e) => {
-    e.preventDefault();
+  // --- Handlers: Inmate Dossier ---
+  const handleOpenInmateDossier = async (inmateId) => {
+    setLoadingInmateDossier(true);
     try {
-      await legalApi.createCase(newCase);
-      setSuccess('Legal case successfully registered in correctional case repository.');
-      setShowCaseModal(false);
-      setNewCase({
-        inmate_id: '', case_number: '', court_name: 'High Court of Colombo',
-        court_location: 'Hulftsdorp, Colombo 12', case_type: 'HIGH_COURT',
-        case_category: 'CRIMINAL', prosecuting_agency: 'Attorney General Department / Police',
-        offence: '', case_description: '', filing_date: new Date().toISOString().split('T')[0],
-        next_hearing_date: '', legal_status: 'TRIAL_IN_PROGRESS', bail_status: 'NOT_APPLICABLE',
-        bail_amount: '', case_status: 'OPEN', priority: 'MEDIUM', remarks: ''
+      const res = await legalApi.getPrisonerById(inmateId);
+      if (res.data?.success) setInmateDossier(res.data.data);
+    } catch (err) {
+      toast.error(err.message || 'Failed to retrieve inmate legal dossier.');
+    } finally {
+      setLoadingInmateDossier(false);
+    }
+  };
+
+  // --- Handlers: Court Cases ---
+  const handleOpenCaseDossier = async (caseId) => {
+    setLoadingCaseDossier(true);
+    try {
+      const res = await legalApi.getCaseById(caseId);
+      if (res.data?.success) setSelectedCase(res.data.data);
+    } catch (err) {
+      toast.error(err.message || 'Failed to load case dossier.');
+    } finally {
+      setLoadingCaseDossier(false);
+    }
+  };
+
+  const openCreateCaseModal = (preselectInmateId = '') => {
+    setCaseForm({ ...EMPTY_CASE_FORM, inmate_id: preselectInmateId });
+    setCaseModal({ open: true, isEdit: false, editId: null });
+  };
+
+  const openEditCaseModal = (c) => {
+    setCaseForm({
+      inmate_id: c.inmate_id,
+      inmate_name: c.inmate_name,
+      inmate_number: c.inmate_number,
+      case_number: c.case_number,
+      court_name: c.court_name || '',
+      court_location: c.court_location || '',
+      case_type: c.case_type || 'MAGISTRATE_COURT',
+      case_category: c.case_category || 'CRIMINAL',
+      prosecuting_agency: c.prosecuting_agency || '',
+      offence: c.offence || '',
+      case_description: c.case_description || '',
+      filing_date: formatDateInput(c.filing_date),
+      next_hearing_date: formatDateInput(c.next_hearing_date),
+      legal_status: c.legal_status || 'PENDING_HEARING',
+      bail_status: c.bail_status || 'NOT_APPLICABLE',
+      bail_amount: c.bail_amount ?? '0',
+      case_status: c.case_status || 'OPEN',
+      priority: c.priority || 'MEDIUM',
+      sentence_details: c.sentence_details || '',
+      remarks: c.remarks || ''
+    });
+    setCaseModal({ open: true, isEdit: true, editId: c.case_id });
+  };
+
+  const performSaveCase = async () => {
+    setSubmittingCase(true);
+    try {
+      if (caseModal.isEdit) {
+        const payload = {
+          court_name: caseForm.court_name,
+          court_location: caseForm.court_location || null,
+          case_type: caseForm.case_type,
+          case_category: caseForm.case_category,
+          prosecuting_agency: caseForm.prosecuting_agency || null,
+          offence: caseForm.offence,
+          case_description: caseForm.case_description || null,
+          filing_date: caseForm.filing_date || null,
+          next_hearing_date: caseForm.next_hearing_date || null,
+          legal_status: caseForm.legal_status,
+          bail_status: caseForm.bail_status,
+          bail_amount: Number(caseForm.bail_amount || 0),
+          case_status: caseForm.case_status,
+          priority: caseForm.priority,
+          sentence_details: caseForm.sentence_details || null,
+          remarks: caseForm.remarks || null
+        };
+        const res = await legalApi.updateCase(caseModal.editId, payload);
+        toast.success(`Case ${caseForm.case_number} updated.`);
+        if (selectedCase?.case_id === caseModal.editId && res.data?.data) {
+          setSelectedCase(res.data.data);
+        }
+      } else {
+        const res = await legalApi.createCase({
+          ...caseForm,
+          bail_amount: Number(caseForm.bail_amount || 0)
+        });
+        const newCaseCode = res.data?.data?.case_id ? ` (${res.data.data.case_id})` : '';
+        toast.success(`Legal case ${caseForm.case_number} registered${newCaseCode}.`);
+      }
+      setCaseModal({ open: false, isEdit: false, editId: null });
+      await fetchOverviewAndContext();
+      if (activeTab === 'cases') await fetchCasesTab(casesPagination.page);
+    } catch (err) {
+      toast.error(err.message || 'Failed to save legal case.');
+    } finally {
+      setSubmittingCase(false);
+    }
+  };
+
+  const handleSubmitCaseForm = (e) => {
+    e.preventDefault();
+    if (caseModal.isEdit && ['CLOSED', 'ARCHIVED'].includes(caseForm.case_status)) {
+      setConfirmState({
+        isOpen: true,
+        title: 'Confirm Case Closure',
+        message: `Are you sure you want to mark case ${caseForm.case_number} as ${formatEnumLabel(caseForm.case_status)}?`,
+        confirmText: 'Update Case Status',
+        variant: 'primary',
+        onConfirm: () => {
+          setConfirmState((prev) => ({ ...prev, isOpen: false }));
+          performSaveCase();
+        }
       });
-      fetchDashboardStats();
-      if (activeTab === 'cases') fetchTabData('cases');
+      return;
+    }
+    performSaveCase();
+  };
+
+  // --- Handlers: Court Hearings ---
+  const handleOpenHearingDetail = async (hearingId) => {
+    setLoadingHearingDetail(true);
+    try {
+      const res = await legalApi.getHearingById(hearingId);
+      if (res.data?.success) setSelectedHearingDetail(res.data.data);
     } catch (err) {
-      setError(err.message || 'Failed to register legal case');
+      toast.error(err.message || 'Failed to load hearing details.');
+    } finally {
+      setLoadingHearingDetail(false);
     }
   };
 
-  const handleScheduleHearing = async (e) => {
-    e.preventDefault();
+  const openScheduleHearingModal = (preselectCase = null) => {
+    setHearingForm({
+      ...EMPTY_HEARING_FORM,
+      case_id: preselectCase?.case_id || '',
+      court_name: preselectCase?.court_name || ''
+    });
+    setHearingModal({ open: true, isEdit: false, editId: null });
+  };
+
+  const openEditHearingModal = (h) => {
+    setHearingForm({
+      case_id: h.case_id,
+      case_number: h.case_number,
+      inmate_name: h.inmate_name,
+      hearing_code: h.hearing_code,
+      hearing_id: h.hearing_id,
+      hearing_date: formatDateInput(h.hearing_date),
+      hearing_time: (h.hearing_time || '09:30').slice(0, 5),
+      court_name: h.court_name || '',
+      court_room: h.court_room || '',
+      judge_name: h.judge_name || '',
+      hearing_type: h.hearing_type || 'TRIAL',
+      hearing_status: h.hearing_status || 'SCHEDULED',
+      escort_required: Boolean(h.escort_required),
+      attendance_required: h.attendance_required || 'PHYSICAL',
+      outcome: h.outcome || '',
+      next_hearing_date: formatDateInput(h.next_hearing_date),
+      remarks: h.remarks || ''
+    });
+    setHearingModal({ open: true, isEdit: true, editId: h.hearing_id });
+  };
+
+  const performSaveHearing = async () => {
+    setSubmittingHearing(true);
     try {
-      await legalApi.scheduleHearing(newHearing);
-      setSuccess('Court hearing scheduled and production notice issued.');
-      setShowHearingModal(false);
-      setNewHearing({
-        case_id: '', hearing_date: new Date().toISOString().split('T')[0],
-        hearing_time: '09:30', court_name: 'High Court of Colombo', court_room: 'Court Room 01',
-        judge_name: '', hearing_type: 'TRIAL', escort_required: true, attendance_required: 'PHYSICAL', remarks: ''
+      if (hearingModal.isEdit) {
+        const res = await legalApi.updateHearing(hearingModal.editId, {
+          hearing_date: hearingForm.hearing_date,
+          hearing_time: hearingForm.hearing_time,
+          court_name: hearingForm.court_name,
+          court_room: hearingForm.court_room || null,
+          judge_name: hearingForm.judge_name || null,
+          hearing_type: hearingForm.hearing_type,
+          hearing_status: hearingForm.hearing_status,
+          escort_required: hearingForm.escort_required ? 1 : 0,
+          attendance_required: hearingForm.attendance_required,
+          outcome: hearingForm.outcome || null,
+          next_hearing_date: hearingForm.next_hearing_date || null,
+          remarks: hearingForm.remarks || null
+        });
+        toast.success('Court hearing updated.');
+        if (selectedHearingDetail?.hearing_id === hearingModal.editId && res.data?.data) {
+          setSelectedHearingDetail(res.data.data);
+        }
+      } else {
+        const res = await legalApi.scheduleHearing({
+          ...hearingForm,
+          escort_required: hearingForm.escort_required ? 1 : 0
+        });
+        const newHearingCode = res.data?.data?.hearing_id ? ` (${res.data.data.hearing_id})` : '';
+        toast.success(`Court hearing scheduled${newHearingCode}.`);
+      }
+      setHearingModal({ open: false, isEdit: false, editId: null });
+      await fetchOverviewAndContext();
+      if (activeTab === 'hearings') await fetchHearingsTab(hearingsPagination.page);
+    } catch (err) {
+      toast.error(err.message || 'Failed to save court hearing.');
+    } finally {
+      setSubmittingHearing(false);
+    }
+  };
+
+  const handleSubmitHearingForm = (e) => {
+    e.preventDefault();
+    if (hearingModal.isEdit && ['COMPLETED', 'CANCELLED'].includes(hearingForm.hearing_status)) {
+      setConfirmState({
+        isOpen: true,
+        title: `Confirm ${formatEnumLabel(hearingForm.hearing_status)} Status`,
+        message: `Confirm marking hearing ${hearingForm.hearing_code || hearingForm.hearing_id} as ${formatEnumLabel(hearingForm.hearing_status)}?`,
+        confirmText: 'Save Hearing',
+        variant: hearingForm.hearing_status === 'CANCELLED' ? 'danger' : 'primary',
+        onConfirm: () => {
+          setConfirmState((prev) => ({ ...prev, isOpen: false }));
+          performSaveHearing();
+        }
       });
-      fetchDashboardStats();
-      if (activeTab === 'hearings') fetchTabData('hearings');
-    } catch (err) {
-      setError(err.message || 'Failed to schedule hearing');
+      return;
     }
+    performSaveHearing();
   };
 
-  const handleRecordOutcome = async (e) => {
+  // --- Handlers: Legal Documents ---
+  const openUploadDocModal = (preselectCase = null) => {
+    setDocForm({
+      ...EMPTY_DOC_FORM,
+      inmate_id: preselectCase?.inmate_id || '',
+      case_id: preselectCase?.case_id || ''
+    });
+    setSelectedFile(null);
+    setFileError('');
+    setDocModalOpen(true);
+  };
+
+  const handleDocFileChange = (e) => {
+    const file = e.target.files?.[0] || null;
+    if (!file) {
+      setSelectedFile(null);
+      setFileError('');
+      return;
+    }
+    const ext = file.name.includes('.') ? `.${file.name.split('.').pop().toLowerCase()}` : '';
+    if (!ALLOWED_UPLOAD_EXTENSIONS.includes(ext) && !ALLOWED_UPLOAD_MIMES.includes(file.type)) {
+      setSelectedFile(null);
+      setFileError('Invalid file type. Allowed formats: PDF, DOC, DOCX, JPG, PNG.');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setSelectedFile(null);
+      setFileError('File exceeds maximum 10 MB limit.');
+      return;
+    }
+    setFileError('');
+    setSelectedFile(file);
+  };
+
+  const handleSubmitDocUpload = async (e) => {
     e.preventDefault();
-    if (!selectedHearing) return;
+    if (fileError) return;
+    setSubmittingDoc(true);
     try {
-      await legalApi.updateHearing(selectedHearing.hearing_id, outcomeData);
-      setSuccess('Hearing proceedings and outcome logged successfully.');
-      setShowOutcomeModal(false);
-      setSelectedHearing(null);
-      fetchDashboardStats();
-      fetchTabData('hearings');
+      const formData = new FormData();
+      formData.append('inmate_id', docForm.inmate_id);
+      if (docForm.case_id) formData.append('case_id', docForm.case_id);
+      formData.append('document_type', docForm.document_type);
+      formData.append('title', docForm.title);
+      formData.append('verification_status', docForm.verification_status);
+      if (docForm.remarks) formData.append('remarks', docForm.remarks);
+      if (selectedFile) formData.append('document_file', selectedFile);
+
+      const res = await legalApi.uploadDocument(formData);
+      const newDocCode = res.data?.data?.document_id ? ` (${res.data.data.document_id})` : '';
+      toast.success(`Legal document archived successfully${newDocCode}.`);
+      setDocModalOpen(false);
+      await fetchOverviewAndContext();
+      if (activeTab === 'documents') await fetchDocumentsTab(1);
     } catch (err) {
-      setError(err.message || 'Failed to record outcome');
+      toast.error(err.message || 'Failed to upload legal document.');
+    } finally {
+      setSubmittingDoc(false);
     }
   };
 
-  const handleUploadDocument = async (e) => {
-    e.preventDefault();
+  const handlePreviewDocument = async (doc) => {
+    if (previewState.url) URL.revokeObjectURL(previewState.url);
+    setPreviewDoc(doc);
+    setPreviewState({ loading: true, type: null, url: null, text: '', error: '' });
     try {
-      await legalApi.uploadDocument(newDoc);
-      setSuccess('Legal document archived and linked to case record.');
-      setShowDocModal(false);
-      setNewDoc({ inmate_id: '', case_id: '', document_type: 'COURT_ORDER', title: '', verification_status: 'VERIFIED', remarks: '' });
-      fetchDashboardStats();
-      if (activeTab === 'documents') fetchTabData('documents');
+      const res = await legalApi.previewDocument(doc.document_id);
+      const blob = res.data;
+      const mime = blob?.type || doc.mime_type || '';
+      if (mime.includes('pdf')) {
+        setPreviewState({ loading: false, type: 'pdf', url: URL.createObjectURL(blob), text: '', error: '' });
+      } else if (mime.startsWith('image/')) {
+        setPreviewState({ loading: false, type: 'image', url: URL.createObjectURL(blob), text: '', error: '' });
+      } else if (mime.startsWith('text/')) {
+        const text = await blob.text();
+        setPreviewState({ loading: false, type: 'text', url: null, text, error: '' });
+      } else {
+        setPreviewState({ loading: false, type: 'binary', url: null, text: '', error: '' });
+      }
     } catch (err) {
-      setError(err.message || 'Failed to register legal document');
+      setPreviewState({ loading: false, type: null, url: null, text: '', error: err.message || 'Unable to preview document.' });
     }
   };
 
-  const handleAssignRepresentation = async (e) => {
-    e.preventDefault();
+  const handleDownloadDocument = async (doc) => {
     try {
-      await legalApi.assignRepresentation(newRep);
-      setSuccess('Legal counsel assignment registered under privileged ledger.');
-      setShowRepModal(false);
-      setNewRep({
-        inmate_id: '', case_id: '', representative_name: '', representation_type: 'PRIVATE_COUNSEL',
-        firm_organization: '', bar_registration_number: '', contact_phone: '', contact_email: '',
-        appointment_date: new Date().toISOString().split('T')[0], status: 'ACTIVE', consultation_notes: ''
-      });
-      fetchDashboardStats();
-      if (activeTab === 'legalaid') fetchTabData('legalaid');
-    } catch (err) {
-      setError(err.message || 'Failed to assign legal representative');
-    }
-  };
-
-  const handleDownloadDoc = async (docId, fileName) => {
-    try {
-      const res = await legalApi.downloadDocument(docId);
-      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const res = await legalApi.downloadDocument(doc.document_id);
+      const blob = new Blob([res.data], { type: res.data?.type || doc.mime_type || 'application/octet-stream' });
+      const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', fileName || `Legal_Document_${docId}.txt`);
+      link.setAttribute('download', doc.original_name || `${doc.document_reference || doc.document_id}.pdf`);
       document.body.appendChild(link);
       link.click();
       link.remove();
+      window.URL.revokeObjectURL(url);
     } catch (err) {
-      setError(err.message || 'Document download failed');
+      toast.error(err.message || 'Document download failed.');
     }
   };
 
-  const handleToggleTask = async (taskId, currentStatus) => {
-    const nextStatus = currentStatus === 'COMPLETED' ? 'PENDING' : 'COMPLETED';
+  const handleRequestVerifyDoc = (doc, newStatus) => {
+    setConfirmState({
+      isOpen: true,
+      title: `Confirm Document ${formatEnumLabel(newStatus)}`,
+      message: `Mark "${doc.title}" (${doc.document_reference}) as ${formatEnumLabel(newStatus)}?`,
+      confirmText: formatEnumLabel(newStatus),
+      variant: newStatus === 'REJECTED' ? 'danger' : 'primary',
+      onConfirm: async () => {
+        setConfirmState((prev) => ({ ...prev, isOpen: false }));
+        try {
+          const res = await legalApi.updateDocumentStatus(doc.document_id, { verification_status: newStatus });
+          toast.success(`Document status updated to ${formatEnumLabel(newStatus)}.`);
+          if (res.data?.data) setPreviewDoc({ ...doc, ...res.data.data });
+          await fetchOverviewAndContext();
+          if (activeTab === 'documents') await fetchDocumentsTab(documentsPagination.page);
+        } catch (err) {
+          toast.error(err.message || 'Failed to update document status.');
+        }
+      }
+    });
+  };
+
+  // --- Handlers: Export Report via reportApi ---
+  const handleExportReport = async (fileType) => {
+    const meta = LEGAL_REPORT_TYPES.find(r => r.value === reportType);
+    const exportType = meta?.exportType || 'COURT_CASES';
+    setExportingReport(true);
     try {
-      await legalApi.updateTaskStatus(taskId, nextStatus);
-      setTasks(prev => prev.map(t => t.task_id === taskId ? { ...t, status: nextStatus } : t));
-      setSuccess('Task status updated.');
+      const genRes = await reportApi.generate({
+        reportType: exportType,
+        dateFrom: reportStartDate || undefined,
+        dateTo: reportEndDate || undefined,
+        fileType
+      });
+      const created = genRes.data?.data;
+      if (created?.reportId) {
+        const downloadUrl = fileType === 'EXCEL'
+          ? reportApi.getDownloadExcelUrl(created.reportId)
+          : reportApi.getDownloadPdfUrl(created.reportId);
+        window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+        toast.success(`Official ${fileType} report exported.`);
+      }
     } catch (err) {
-      setError(err.message || 'Failed to update task');
+      toast.error(err.message || `Failed to export ${fileType} report.`);
+    } finally {
+      setExportingReport(false);
     }
   };
 
-  const handleMarkNotification = async (notifId) => {
-    try {
-      await legalApi.markNotificationRead(notifId);
-      setNotifications(prev => prev.map(n => n.notification_id === notifId ? { ...n, is_read: 1 } : n));
-    } catch (err) {
-      setError(err.message || 'Failed to update notification');
+  // Resolved authenticated staff identity & prison (no hardcoded fallback prison)
+  const displayName = officerProfile?.full_name || user?.fullName || user?.username || 'Legal Officer';
+  const displayPrison = officerProfile?.prison_name || user?.prisonName || 'Assigned Prison Scope Unavailable';
+  const displayStaffNo = officerProfile?.staff_number || user?.staffNumber || '—';
+  const displayDesignation = officerProfile?.designation || user?.designation || 'Legal Officer';
+  const todayFormatted = new Date().toLocaleDateString('en-GB', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+
+  const summaryCards = [
+    {
+      title: 'Total Legal Cases',
+      value: stats.totalLegalCases,
+      sub: 'All cases in your prison',
+      icon: Scale,
+      accent: 'bg-[#12304A]/10 text-[#12304A]',
+      onClick: () => navigateToTab('cases')
+    },
+    {
+      title: 'Active Cases',
+      value: stats.totalActiveCases,
+      sub: 'Open & pending proceedings',
+      icon: FolderOpen,
+      accent: 'bg-[#1E5A7A]/10 text-[#1E5A7A]',
+      onClick: () => navigateToTab('cases', { status: 'ACTIVE_GROUP' })
+    },
+    {
+      title: 'Pending Court Hearings',
+      value: stats.pendingCourtHearings,
+      sub: stats.overdueHearings > 0 ? `${stats.overdueHearings} overdue requiring action` : 'Awaiting completion',
+      icon: Clock,
+      accent: stats.overdueHearings > 0 ? 'bg-red-100 text-red-700' : 'bg-amber-50 text-amber-700',
+      onClick: () => navigateToTab('hearings', { status: 'SCHEDULED' })
+    },
+    {
+      title: 'Upcoming Court Hearings',
+      value: stats.upcomingCourtHearings,
+      sub: stats.hearingsToday > 0 ? `${stats.hearingsToday} scheduled today` : 'Future court appearances',
+      icon: Calendar,
+      accent: 'bg-sky-50 text-sky-700',
+      onClick: () => navigateToTab('hearings', { scope: 'UPCOMING' })
+    },
+    {
+      title: 'Completed Cases',
+      value: stats.completedCases,
+      sub: 'Closed & archived files',
+      icon: CheckCircle2,
+      accent: 'bg-emerald-50 text-emerald-700',
+      onClick: () => navigateToTab('cases', { status: 'COMPLETED_GROUP' })
+    },
+    {
+      title: 'Total Legal Documents',
+      value: stats.totalLegalDocuments,
+      sub: stats.pendingLegalDocuments > 0 ? `${stats.pendingLegalDocuments} pending verification` : 'Verified judicial archive',
+      icon: ScrollText,
+      accent: 'bg-indigo-50 text-indigo-700',
+      onClick: () => navigateToTab('documents')
     }
-  };
+  ];
+
+  const tabs = [
+    { key: 'overview', label: 'Dashboard Overview', icon: BarChart3 },
+    { key: 'records', label: 'Inmate Legal Records', icon: Users },
+    { key: 'cases', label: 'Court Cases', icon: Scale },
+    { key: 'hearings', label: 'Court Hearings', icon: Calendar },
+    { key: 'documents', label: 'Legal Documents', icon: FileText },
+    { key: 'reports', label: 'Legal Reports', icon: Printer }
+  ];
 
   return (
     <DashboardLayout>
-      {/* SECTION 4: WELCOME SECTION */}
-      <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 mb-6 shadow-sm">
+      {/* Top Institutional Header Banner */}
+      <div className="bg-white rounded-2xl border border-[#D9E2EC] p-5 md:p-6 mb-6 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 mb-1.5">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#12304A] text-white">
-                <Scale size={13} className="text-[#6FB8C8]" />
-                LEGAL AFFAIRS & COURT PRODUCTION DIVISION
+            <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#12304A] text-white">
+                <Scale size={12} className="text-[#6FB8C8]" />
+                LEGAL AFFAIRS &amp; JUDICIAL REGISTRY
               </span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                OFFICIAL ACCESS
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#6FB8C8]/15 text-[#12304A] border border-[#6FB8C8]/40">
+                <Building2 size={12} className="text-[#1E5A7A]" />
+                {displayPrison}
               </span>
             </div>
-            <h1 className="text-2xl font-bold text-[#12304A]">
-              Welcome back, {user?.fullName || user?.username}
+            <h1 className="text-xl md:text-2xl font-bold text-[#12304A] tracking-tight">
+              Legal Officer Dashboard
             </h1>
-            <p className="text-sm text-[#667085] mt-1">
-              Here is your legal operations overview.
+            <p className="text-xs md:text-sm text-[#667085] mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>Welcome, <strong className="text-[#1F2933]">{displayName}</strong></span>
+              <span>·</span>
+              <span>Staff ID: <strong className="font-mono text-[#12304A]">{displayStaffNo}</strong></span>
+              <span>·</span>
+              <span>Role: <strong className="text-[#12304A]">{displayDesignation}</strong></span>
+              <span>·</span>
+              <span>Date: <strong className="text-[#12304A]">{todayFormatted}</strong></span>
+              {(officerProfile?.two_factor_enabled || user?.twoFactorEnabled) && (
+                <>
+                  <span>·</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                    <Shield size={12} /> 2FA Protected
+                  </span>
+                </>
+              )}
             </p>
-            {/* Actual Database Attributes Display */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2.5 text-xs text-[#667085] border-t border-[#F4F7F9] pt-2">
-              <span>
-                Staff ID: <strong className="text-[#12304A] font-mono">{user?.staffNumber || 'LEG-OFFICER'}</strong>
-              </span>
-              <span>·</span>
-              <span>
-                Designation: <strong className="text-[#12304A]">{user?.designation || 'Legal Officer'}</strong>
-              </span>
-              <span>·</span>
-              <span className="inline-flex items-center gap-1 text-[#1E5A7A] font-medium">
-                <Building2 size={13} />
-                Assigned Institution: <strong className="text-[#12304A]">{user?.prison_name || 'Welikada Maximum Security Prison'}</strong>
-              </span>
-              <span>·</span>
-              <span>
-                Department: <strong className="text-[#12304A]">Legal Affairs</strong>
-              </span>
-              <span>·</span>
-              <span>
-                Current Date: <strong className="text-[#12304A]">{new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</strong>
-              </span>
-              <span>·</span>
-              <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                Account Status: <strong className="text-emerald-800">{user?.accountStatus || 'ACTIVE'}</strong>
-              </span>
-              <span>·</span>
-              <span className="inline-flex items-center gap-1 text-blue-700 font-semibold bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                <Shield size={11} /> 2FA Active (Google Authenticator)
-              </span>
-            </div>
           </div>
 
-          {/* SECTION 11: QUICK ACTIONS */}
           <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
             <button
-              onClick={() => setShowCaseModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
+              type="button"
+              onClick={() => openCreateCaseModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
             >
-              <Plus size={14} /> Register Legal Case
+              <Plus size={14} /> Register Case
             </button>
             <button
-              onClick={() => setShowHearingModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#1E5A7A] hover:bg-[#12304A] text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
+              type="button"
+              onClick={() => openScheduleHearingModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1E5A7A] hover:bg-[#12304A] text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
             >
-              <Calendar size={14} /> Schedule Court Hearing
+              <Calendar size={14} /> Schedule Hearing
             </button>
             <button
-              onClick={() => setShowDocModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D9E2E8] bg-white hover:bg-gray-50 text-[#12304A] rounded-lg text-xs font-semibold shadow-sm transition-colors"
+              type="button"
+              onClick={() => openUploadDocModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#D9E2EC] bg-white hover:bg-[#F4F7F9] text-[#12304A] rounded-lg text-xs font-semibold transition-colors"
             >
-              <ScrollText size={14} /> Upload Court Document
+              <ScrollText size={14} /> Upload Document
             </button>
             <button
-              onClick={() => handleTabChange('cases')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D9E2E8] bg-white hover:bg-gray-50 text-[#12304A] rounded-lg text-xs font-semibold shadow-sm transition-colors"
-            >
-              <Scale size={14} /> Update Case Status
-            </button>
-            <button
-              onClick={() => handleTabChange('hearings')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D9E2E8] bg-white hover:bg-gray-50 text-[#12304A] rounded-lg text-xs font-semibold shadow-sm transition-colors"
-            >
-              <Clock size={14} /> Upcoming Hearings
-            </button>
-            <button
-              onClick={() => handleTabChange('reports')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D9E2E8] bg-white hover:bg-gray-50 text-[#12304A] rounded-lg text-xs font-semibold shadow-sm transition-colors"
-            >
-              <BarChart3 size={14} /> Generate Report
-            </button>
-            <button
+              type="button"
               onClick={handleRefresh}
               disabled={refreshing}
-              className="p-2 border border-[#D9E2E8] rounded-lg text-[#667085] hover:text-[#12304A] hover:bg-gray-50 transition-colors"
-              title="Refresh Statistics & Data"
+              title="Refresh dashboard data"
+              className="p-2 border border-[#D9E2EC] rounded-lg text-[#667085] hover:text-[#12304A] hover:bg-[#F4F7F9] transition-colors"
             >
               <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
             </button>
@@ -510,498 +912,400 @@ export default function LegalDashboard() {
         </div>
       </div>
 
-      {/* Alert Notices */}
+      {/* Inline Error Banner */}
       {error && (
-        <div className="flex items-center justify-between gap-2.5 bg-red-50 border border-red-200 text-red-700 p-4 rounded-xl text-sm mb-6 shadow-sm">
+        <div className="flex items-center justify-between gap-3 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-xs mb-6">
           <div className="flex items-center gap-2">
-            <AlertCircle size={18} className="flex-shrink-0" />
+            <AlertCircle size={16} className="flex-shrink-0" />
             <span>{error}</span>
           </div>
-          <button onClick={() => setError('')} className="text-red-500 hover:text-red-700">
-            <X size={16} />
+          <button type="button" onClick={() => setError('')} className="text-red-500 hover:text-red-700">
+            <X size={15} />
           </button>
         </div>
       )}
 
-      {success && (
-        <div className="flex items-center justify-between gap-2.5 bg-emerald-50 border border-emerald-200 text-emerald-700 p-4 rounded-xl text-sm mb-6 shadow-sm">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 size={18} className="flex-shrink-0" />
-            <span>{success}</span>
-          </div>
-          <button onClick={() => setSuccess('')} className="text-emerald-500 hover:text-emerald-700">
-            <X size={16} />
-          </button>
-        </div>
-      )}
-
-      {/* SECTION 5: 8 REAL DATABASE STATISTICS CARDS */}
-      <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        {/* Card 1: Total Active Legal Cases */}
-        <div 
-          onClick={() => handleTabChange('cases')}
-          className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">Active Cases</span>
-            <div className="w-8 h-8 rounded-lg bg-[#12304A]/10 text-[#12304A] flex items-center justify-center">
-              <Scale size={16} />
+      {/* 6 Database Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 mb-6">
+        {loading ? (
+          Array.from({ length: 6 }).map((_, idx) => (
+            <div key={idx} className="bg-white rounded-xl border border-[#D9E2EC] p-4 shadow-sm animate-pulse">
+              <div className="h-3 w-24 bg-slate-200 rounded mb-3" />
+              <div className="h-7 w-12 bg-slate-200 rounded mb-2" />
+              <div className="h-2.5 w-28 bg-slate-100 rounded" />
             </div>
-          </div>
-          <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.totalActiveCases}
-          </div>
-          <div className="text-[11px] text-[#667085] mt-1">
-            Open & pending trial proceedings
-          </div>
-        </div>
-
-        {/* Card 2: Pending Court Hearings */}
-        <div 
-          onClick={() => handleTabChange('hearings')}
-          className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">Pending Hearings</span>
-            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center">
-              <Calendar size={16} />
-            </div>
-          </div>
-          <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.pendingCourtHearings}
-          </div>
-          <div className="text-[11px] text-[#667085] mt-1">
-            Scheduled on judicial calendar
-          </div>
-        </div>
-
-        {/* Card 3: Hearings Scheduled Today */}
-        <div 
-          onClick={() => handleTabChange('hearings')}
-          className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">Hearings Today</span>
-            <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-              stats.hearingsToday > 0 ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-600'
-            }`}>
-              <Clock size={16} />
-            </div>
-          </div>
-          <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.hearingsToday}
-          </div>
-          <div className="text-[11px] text-[#667085] mt-1">
-            {stats.hearingsToday > 0 ? 'Prisoner escorts active today' : 'No court production today'}
-          </div>
-        </div>
-
-        {/* Card 4: Upcoming Court Hearings */}
-        <div 
-          onClick={() => handleTabChange('hearings')}
-          className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">Upcoming Hearings</span>
-            <div className="w-8 h-8 rounded-lg bg-teal-50 text-teal-700 flex items-center justify-center">
-              <Calendar size={16} />
-            </div>
-          </div>
-          <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.upcomingCourtHearings}
-          </div>
-          <div className="text-[11px] text-[#667085] mt-1">
-            Future scheduled appearances
-          </div>
-        </div>
-
-        {/* Card 5: Pending Court Orders */}
-        <div 
-          onClick={() => handleTabChange('documents')}
-          className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">Pending Orders</span>
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center">
-              <ScrollText size={16} />
-            </div>
-          </div>
-          <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.pendingCourtOrders}
-          </div>
-          <div className="text-[11px] text-[#667085] mt-1">
-            Orders awaiting review
-          </div>
-        </div>
-
-        {/* Card 6: Cases Requiring Legal Review */}
-        <div 
-          onClick={() => handleTabChange('cases')}
-          className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">Requiring Review</span>
-            <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-              stats.casesRequiringReview > 0 ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'
-            }`}>
-              <AlertTriangle size={16} />
-            </div>
-          </div>
-          <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.casesRequiringReview}
-          </div>
-          <div className="text-[11px] text-[#667085] mt-1">
-            Case files awaiting officer audit
-          </div>
-        </div>
-
-        {/* Card 7: Pending Legal Documents */}
-        <div 
-          onClick={() => handleTabChange('documents')}
-          className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">Pending Documents</span>
-            <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center">
-              <FileText size={16} />
-            </div>
-          </div>
-          <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.pendingLegalDocuments}
-          </div>
-          <div className="text-[11px] text-[#667085] mt-1">
-            Warrants & filings to be verified
-          </div>
-        </div>
-
-        {/* Card 8: Recently Updated Cases */}
-        <div 
-          onClick={() => handleTabChange('cases')}
-          className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">Updated (7 Days)</span>
-            <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
-              <CheckCircle2 size={16} />
-            </div>
-          </div>
-          <div className="text-2xl font-bold text-[#12304A] mt-2">
-            {stats.recentlyUpdatedCases}
-          </div>
-          <div className="text-[11px] text-[#667085] mt-1">
-            Recent proceedings or entries
-          </div>
-        </div>
+          ))
+        ) : (
+          summaryCards.map((card) => {
+            const CardIcon = card.icon;
+            return (
+              <button
+                key={card.title}
+                type="button"
+                onClick={card.onClick}
+                className="bg-white rounded-xl border border-[#D9E2EC] p-4 shadow-sm hover:border-[#6FB8C8] hover:shadow-md transition-all text-left group"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#667085] uppercase tracking-wider group-hover:text-[#12304A]">
+                    {card.title}
+                  </span>
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${card.accent}`}>
+                    <CardIcon size={16} />
+                  </div>
+                </div>
+                <div className="text-2xl font-bold text-[#12304A] mt-2">{card.value}</div>
+                <div className={`text-[11px] mt-1 ${card.title === 'Pending Court Hearings' && stats.overdueHearings > 0 ? 'text-red-600 font-semibold' : 'text-[#667085]'}`}>
+                  {card.sub}
+                </div>
+              </button>
+            );
+          })
+        )}
       </div>
 
-      {/* DASHBOARD TABS NAVIGATION */}
-      <div className="border-b border-[#D9E2E8] mb-6 flex overflow-x-auto space-x-6">
-        {[
-          { key: 'overview', label: 'Operations Overview', icon: FileText },
-          { key: 'records', label: 'Prisoner Legal Records', icon: Users },
-          { key: 'cases', label: 'Legal Case Management', icon: Scale },
-          { key: 'hearings', label: 'Court Hearings', icon: Calendar },
-          { key: 'documents', label: 'Court Orders & Documents', icon: ScrollText },
-          { key: 'sentences', label: 'Sentence Information', icon: Award },
-          { key: 'updates', label: 'Case Updates', icon: Clock },
-          { key: 'reports', label: 'Legal Reports', icon: BarChart3 },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.key;
+      {/* Tab Navigation Bar */}
+      <div className="border-b border-[#D9E2EC] mb-6 flex overflow-x-auto gap-5">
+        {tabs.map((t) => {
+          const TabIcon = t.icon;
+          const isActive = activeTab === t.key;
           return (
             <button
-              key={tab.key}
-              onClick={() => handleTabChange(tab.key)}
-              className={`inline-flex items-center gap-2 py-3 border-b-2 font-medium text-xs whitespace-nowrap transition-colors ${
+              key={t.key}
+              type="button"
+              onClick={() => navigateToTab(t.key)}
+              className={`inline-flex items-center gap-2 py-3 border-b-2 text-xs whitespace-nowrap transition-colors ${
                 isActive
                   ? 'border-[#12304A] text-[#12304A] font-bold'
-                  : 'border-transparent text-[#667085] hover:text-[#12304A] hover:border-gray-300'
+                  : 'border-transparent text-[#667085] font-medium hover:text-[#12304A]'
               }`}
             >
-              <Icon size={15} className={isActive ? 'text-[#1E5A7A]' : 'text-[#667085]'} />
-              {tab.label}
+              <TabIcon size={15} className={isActive ? 'text-[#1E5A7A]' : 'text-[#667085]'} />
+              {t.label}
             </button>
           );
         })}
       </div>
 
-      {/* TAB CONTENT RENDERING */}
+      {/* Main Tab Content */}
       {loading ? (
-        <div className="py-20">
-          <LoadingSpinner text="Retrieving correctional legal records..." />
+        <div className="py-16">
+          <LoadingSpinner text="Loading prison legal records..." />
         </div>
       ) : (
         <>
-          {/* TAB: OVERVIEW */}
+          {/* OVERVIEW TAB */}
           {activeTab === 'overview' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Today's Court Production & Hearings */}
-              <div className="bg-white rounded-xl border border-[#D9E2E8] p-5 shadow-sm">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-bold text-[#12304A] flex items-center gap-2">
-                    <Clock size={16} className="text-[#1E5A7A]" /> Hearings Scheduled Today
-                  </h2>
-                  <button onClick={() => handleTabChange('hearings')} className="text-xs font-semibold text-[#1E5A7A] hover:underline">
-                    View Calendar
+            <div className="space-y-6">
+              {/* Recent Legal Cases Section */}
+              <div className="bg-white rounded-2xl border border-[#D9E2EC] shadow-sm overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#D9E2EC] flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[#F4F7F9]/60">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#12304A] flex items-center gap-2">
+                      <Scale size={16} className="text-[#1E5A7A]" /> Recent Legal Cases
+                    </h2>
+                    <p className="text-[11px] text-[#667085]">Latest registered &amp; updated cases within {displayPrison}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('cases')}
+                    className="text-xs font-semibold text-[#1E5A7A] hover:underline self-start sm:self-auto"
+                  >
+                    Manage All Cases &rarr;
                   </button>
                 </div>
-                {overview.todayHearings?.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-[#667085]">
-                    <CheckCircle2 size={24} className="mx-auto text-emerald-500 mb-2" />
-                    <span>No court hearings scheduled for today. All production escorts clear.</span>
+
+                {overview.recentCases?.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-[#667085]">
+                    No legal cases have been registered for this prison yet. Click <strong>Register Case</strong> above to file one.
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#F4F7F9]">
-                    {overview.todayHearings.map((h) => (
-                      <div key={h.hearing_id} className="py-2.5 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-semibold text-[#12304A]">{h.court_name} · {h.court_room || 'Room 01'}</div>
-                          <div className="text-[#667085] mt-0.5">
-                            Case: <span className="font-mono font-medium text-[#1E5A7A]">{h.case_number}</span> · Inmate: <span className="font-medium">{h.inmate_name}</span>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <span className="font-mono text-xs font-bold text-[#12304A] block">{h.hearing_time}</span>
-                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700">
-                            {h.hearing_type}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-[#F4F7F9] text-[#667085] uppercase text-[11px] border-b border-[#D9E2EC]">
+                          <th className="px-4 py-3 font-semibold">Case Reference</th>
+                          <th className="px-4 py-3 font-semibold">Inmate Name</th>
+                          <th className="px-4 py-3 font-semibold">Court Name</th>
+                          <th className="px-4 py-3 font-semibold">Case Type</th>
+                          <th className="px-4 py-3 font-semibold">Case Status</th>
+                          <th className="px-4 py-3 font-semibold">Next Hearing</th>
+                          <th className="px-4 py-3 font-semibold text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#D9E2EC]/60 text-[#1F2933]">
+                        {overview.recentCases.map((c) => (
+                          <tr key={c.case_id} className="hover:bg-[#F4F7F9]/60 transition-colors">
+                            <td className="px-4 py-3">
+                              <div className="font-mono font-bold text-[#12304A]">{c.case_number}</div>
+                              <span className="text-[10px] text-[#667085]">{c.case_id}</span>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-[#12304A]">{c.inmate_name}</div>
+                              <span className="font-mono text-[10px] text-[#1E5A7A]">{c.inmate_number}</span>
+                            </td>
+                            <td className="px-4 py-3 text-[#1F2933]">{c.court_name}</td>
+                            <td className="px-4 py-3 text-[#667085]">{formatEnumLabel(c.case_type)}</td>
+                            <td className="px-4 py-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getCaseStatusBadge(c.case_status)}`}>
+                                {formatEnumLabel(c.case_status)}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 font-mono text-[#12304A]">{formatDate(c.next_hearing_date)}</td>
+                            <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenCaseDossier(c.case_id)}
+                                className="px-2.5 py-1 rounded border border-[#D9E2EC] text-[#12304A] hover:bg-[#F4F7F9] font-semibold text-[11px]"
+                              >
+                                View
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditCaseModal(c)}
+                                className="px-2.5 py-1 rounded bg-[#1E5A7A] hover:bg-[#12304A] text-white font-semibold text-[11px]"
+                              >
+                                Edit
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>
 
-              {/* High Priority & Urgent Legal Cases */}
-              <div className="bg-white rounded-xl border border-[#D9E2E8] p-5 shadow-sm">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-bold text-[#12304A] flex items-center gap-2">
-                    <Scale size={16} className="text-red-600" /> Active High Priority Cases
-                  </h2>
-                  <button onClick={() => handleTabChange('cases')} className="text-xs font-semibold text-[#1E5A7A] hover:underline">
-                    All Cases
-                  </button>
-                </div>
-                {overview.urgentCases?.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-[#667085]">No high priority cases currently flagged.</p>
-                ) : (
-                  <div className="divide-y divide-[#F4F7F9]">
-                    {overview.urgentCases.map((c) => (
-                      <div key={c.case_id} className="py-2.5 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-semibold text-[#12304A] flex items-center gap-2">
-                            <span className="font-mono text-[#1E5A7A]">{c.case_number}</span>
-                            <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                              c.priority === 'URGENT' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'
-                            }`}>
-                              {c.priority}
+              {/* Two-column row: Upcoming Court Hearings + Legal Documents Overview */}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                {/* Upcoming Court Hearings */}
+                <div className="bg-white rounded-2xl border border-[#D9E2EC] shadow-sm overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[#D9E2EC] flex items-center justify-between bg-[#F4F7F9]/60">
+                    <div>
+                      <h2 className="text-sm font-bold text-[#12304A] flex items-center gap-2">
+                        <Calendar size={16} className="text-[#1E5A7A]" /> Upcoming &amp; Pending Court Hearings
+                      </h2>
+                      <p className="text-[11px] text-[#667085]">Chronological schedule with overdue highlights</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab('hearings')}
+                      className="text-xs font-semibold text-[#1E5A7A] hover:underline"
+                    >
+                      All Hearings &rarr;
+                    </button>
+                  </div>
+
+                  {overview.upcomingHearings?.length === 0 ? (
+                    <div className="p-10 text-center text-xs text-[#667085]">
+                      <CheckCircle2 size={26} className="mx-auto text-emerald-600 mb-2" />
+                      No pending or upcoming hearings on calendar.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#D9E2EC]/70">
+                      {overview.upcomingHearings.map((h) => {
+                        const overdue = Number(h.is_overdue) === 1;
+                        return (
+                          <div
+                            key={h.hearing_id}
+                            onClick={() => handleOpenHearingDetail(h.hearing_id)}
+                            className={`px-5 py-3.5 flex items-start justify-between gap-3 cursor-pointer transition-colors ${
+                              overdue ? 'bg-red-50/50 hover:bg-red-50' : 'hover:bg-[#F4F7F9]/70'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono font-bold text-xs text-[#12304A]">
+                                  {formatDate(h.hearing_date)} · {h.hearing_time || '09:30'}
+                                </span>
+                                <span className="font-mono text-[11px] text-[#1E5A7A] font-semibold">
+                                  {h.case_number}
+                                </span>
+                                {overdue && (
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-700 border border-red-200">
+                                    OVERDUE
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs font-semibold text-[#1F2933] mt-0.5 truncate">
+                                {h.inmate_name} · {h.court_name}
+                              </div>
+                              <div className="text-[11px] text-[#667085]">
+                                Ref: {h.hearing_code || h.hearing_id} · {formatEnumLabel(h.hearing_type)}
+                              </div>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border flex-shrink-0 ${getHearingStatusBadge(h.hearing_status, overdue)}`}>
+                              {overdue ? 'Overdue' : formatEnumLabel(h.hearing_status)}
                             </span>
                           </div>
-                          <div className="text-[#667085] mt-0.5 truncate max-w-sm">
-                            {c.offence} · Inmate: {c.inmate_name}
-                          </div>
-                        </div>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700">
-                          {c.case_status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Recent Court Orders & Legal Documents */}
-              <div className="bg-white rounded-xl border border-[#D9E2E8] p-5 shadow-sm">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-bold text-[#12304A] flex items-center gap-2">
-                    <ScrollText size={16} className="text-purple-600" /> Recent Judicial Documents
-                  </h2>
-                  <button onClick={() => handleTabChange('documents')} className="text-xs font-semibold text-[#1E5A7A] hover:underline">
-                    View Archive
-                  </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                {overview.recentDocuments?.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-[#667085]">No recent judicial documents recorded.</p>
-                ) : (
-                  <div className="divide-y divide-[#F4F7F9]">
-                    {overview.recentDocuments.map((d) => (
-                      <div key={d.document_id} className="py-2.5 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-semibold text-[#12304A]">{d.title}</div>
-                          <div className="text-[#667085] mt-0.5">
-                            Ref: <span className="font-mono">{d.document_reference}</span> · Inmate: {d.inmate_name}
-                          </div>
-                        </div>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700">
-                          {d.verification_status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
 
-              {/* Active Legal Representation & Legal Aid */}
-              <div className="bg-white rounded-xl border border-[#D9E2E8] p-5 shadow-sm">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-bold text-[#12304A] flex items-center gap-2">
-                    <FileCheck size={16} className="text-teal-600" /> Active Legal Counsel & Representation
-                  </h2>
-                  <button onClick={() => handleTabChange('legalaid')} className="text-xs font-semibold text-[#1E5A7A] hover:underline">
-                    All Counsel
-                  </button>
-                </div>
-                {overview.activeRepresentations?.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-[#667085]">No active legal counsel records logged.</p>
-                ) : (
-                  <div className="divide-y divide-[#F4F7F9]">
-                    {overview.activeRepresentations.map((r) => (
-                      <div key={r.representation_id} className="py-2.5 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-semibold text-[#12304A]">{r.representative_name}</div>
-                          <div className="text-[#667085] mt-0.5">
-                            {r.firm_organization || 'Legal Aid Commission'} · Inmate: {r.inmate_name}
+                {/* Legal Documents Overview */}
+                <div className="bg-white rounded-2xl border border-[#D9E2EC] shadow-sm overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[#D9E2EC] flex items-center justify-between bg-[#F4F7F9]/60">
+                    <div>
+                      <h2 className="text-sm font-bold text-[#12304A] flex items-center gap-2">
+                        <ScrollText size={16} className="text-[#1E5A7A]" /> Legal Documents Overview
+                      </h2>
+                      <p className="text-[11px] text-[#667085]">Authorized warrants, court orders &amp; bail filings</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab('documents')}
+                      className="text-xs font-semibold text-[#1E5A7A] hover:underline"
+                    >
+                      Open Archive &rarr;
+                    </button>
+                  </div>
+
+                  {overview.recentDocuments?.length === 0 ? (
+                    <div className="p-10 text-center text-xs text-[#667085]">
+                      No legal documents archived yet.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#D9E2EC]/70">
+                      {overview.recentDocuments.map((d) => (
+                        <div key={d.document_id} className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F4F7F9]/60">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-xs text-[#12304A] truncate">{d.title}</div>
+                            <div className="text-[11px] text-[#667085] mt-0.5 truncate">
+                              <span className="font-mono text-[#1E5A7A]">{d.document_reference}</span> · {formatEnumLabel(d.document_type)} · {d.inmate_name}
+                              {d.case_number ? ` · ${d.case_number}` : ''}
+                            </div>
+                            <div className="text-[10px] text-[#667085]">Uploaded {formatDate(d.created_at)}</div>
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getDocumentStatusBadge(d.verification_status)}`}>
+                              {formatEnumLabel(d.verification_status)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handlePreviewDocument(d)}
+                              className="p-1.5 rounded border border-[#D9E2EC] text-[#12304A] hover:bg-[#F4F7F9]"
+                              title="Preview Document"
+                            >
+                              <Eye size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadDocument(d)}
+                              className="p-1.5 rounded border border-[#D9E2EC] text-[#1E5A7A] hover:bg-[#F4F7F9]"
+                              title="Download Certified Copy"
+                            >
+                              <Download size={13} />
+                            </button>
                           </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700">
-                          {r.representation_type}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}
 
-          {/* TAB: PRISONER LEGAL RECORDS */}
+          {/* TAB A: INMATE LEGAL RECORDS */}
           {activeTab === 'records' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm overflow-hidden">
-              <div className="p-4 border-b border-[#D9E2E8] flex flex-col md:flex-row gap-3 justify-between items-center bg-[#FAFCFD]">
-                <div className="flex gap-2 w-full md:w-auto flex-1">
-                  <div className="relative flex-1 max-w-md">
+            <div className="bg-white rounded-2xl border border-[#D9E2EC] shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-[#D9E2EC] flex flex-col md:flex-row gap-3 justify-between items-stretch md:items-center bg-[#F4F7F9]/60">
+                <div className="flex flex-wrap gap-2 flex-1">
+                  <div className="relative flex-1 min-w-[220px] max-w-md">
                     <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" />
                     <input
                       type="text"
-                      placeholder="Search prisoner name, inmate #, or NIC..."
+                      placeholder="Search inmate number, full name, or NIC..."
                       value={prisonerSearch}
                       onChange={(e) => setPrisonerSearch(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') fetchTabData('records'); }}
-                      className="w-full pl-9 pr-3 py-1.5 border border-[#D9E2E8] rounded-lg text-xs bg-white focus:border-[#6FB8C8]"
+                      onKeyDown={(e) => { if (e.key === 'Enter') fetchRecordsTab(1); }}
+                      className="w-full pl-9 pr-3 py-2 border border-[#D9E2EC] rounded-lg text-xs bg-white focus:outline-none focus:border-[#6FB8C8]"
                     />
                   </div>
                   <select
                     value={prisonerStatusFilter}
                     onChange={(e) => setPrisonerStatusFilter(e.target.value)}
-                    className="border border-[#D9E2E8] rounded-lg px-2.5 py-1.5 text-xs bg-white text-[#12304A]"
+                    className="border border-[#D9E2EC] rounded-lg px-3 py-2 text-xs bg-white text-[#12304A]"
                   >
                     <option value="">All Legal Classifications</option>
-                    <option value="REMAND">Remand Prisoners</option>
-                    <option value="CONVICTED">Convicted Inmates</option>
-                    <option value="APPEAL_PENDING">Appeals Pending</option>
+                    <option value="REMAND">Remand</option>
+                    <option value="CONVICTED">Convicted</option>
+                    <option value="APPEAL_PENDING">Appeal Pending</option>
                   </select>
                   <button
-                    onClick={() => fetchTabData('records')}
-                    className="px-3 py-1.5 bg-[#12304A] text-white rounded-lg text-xs font-semibold hover:bg-[#1E5A7A] transition-colors"
+                    type="button"
+                    onClick={() => fetchRecordsTab(1)}
+                    className="px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold"
                   >
-                    Filter
+                    Search
                   </button>
                 </div>
-                <div className="text-xs text-[#667085]">
-                  Showing <strong className="text-[#12304A]">{prisonerRecords.length}</strong> inmate legal records
-                </div>
+                <span className="text-xs text-[#667085]">
+                  Total: <strong className="text-[#12304A]">{prisonerPagination.total}</strong> authorized inmates
+                </span>
               </div>
 
-              {prisonerRecords.length === 0 ? (
-                <div className="p-12 text-center text-[#667085] text-xs">
-                  <Users size={32} className="mx-auto mb-2 text-[#94A3B8]" />
-                  No prisoner legal records found matching the specified search criteria.
+              {tabLoading ? (
+                <div className="py-12"><LoadingSpinner text="Loading inmate legal records..." /></div>
+              ) : prisonerRecords.length === 0 ? (
+                <div className="p-12 text-center text-xs text-[#667085]">
+                  <Users size={32} className="mx-auto mb-2 text-[#667085]/60" />
+                  No inmate legal records found for the selected filter in your prison.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#F8FAFC] text-[#667085] uppercase tracking-wider border-b border-[#D9E2E8]">
-                      <tr>
-                        <th className="py-3 px-4 font-semibold">Prisoner Dossier</th>
-                        <th className="py-3 px-4 font-semibold">National ID</th>
-                        <th className="py-3 px-4 font-semibold">Admission Date</th>
-                        <th className="py-3 px-4 font-semibold">Legal Classification</th>
-                        <th className="py-3 px-4 font-semibold text-center">Active Cases</th>
-                        <th className="py-3 px-4 font-semibold">Next Court Hearing</th>
-                        <th className="py-3 px-4 font-semibold">Sentence Release</th>
-                        <th className="py-3 px-4 font-semibold text-right">Legal Actions</th>
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-[#F4F7F9] text-[#667085] uppercase text-[11px] border-b border-[#D9E2EC]">
+                        <th className="px-4 py-3 font-semibold">Inmate</th>
+                        <th className="px-4 py-3 font-semibold">NIC</th>
+                        <th className="px-4 py-3 font-semibold">Admission</th>
+                        <th className="px-4 py-3 font-semibold">Classification</th>
+                        <th className="px-4 py-3 font-semibold text-center">Cases (Active / Total)</th>
+                        <th className="px-4 py-3 font-semibold">Next Hearing</th>
+                        <th className="px-4 py-3 font-semibold">Sentence Completion</th>
+                        <th className="px-4 py-3 font-semibold text-right">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#F1F5F9] text-[#12304A]">
+                    <tbody className="divide-y divide-[#D9E2EC]/60 text-[#1F2933]">
                       {prisonerRecords.map((p) => (
-                        <tr key={p.inmate_id} className="hover:bg-[#F8FAFC]/80 transition-colors">
-                          <td className="py-3 px-4">
+                        <tr key={p.inmate_id} className="hover:bg-[#F4F7F9]/60">
+                          <td className="px-4 py-3">
                             <div className="font-bold text-[#12304A]">{p.full_name}</div>
                             <span className="font-mono text-[11px] text-[#1E5A7A]">{p.inmate_number}</span>
                           </td>
-                          <td className="py-3 px-4 font-mono text-[#667085]">
-                            {p.NIC || p.national_id || 'NOT RECORDED'}
-                          </td>
-                          <td className="py-3 px-4 text-[#667085]">
-                            {p.admission_date ? new Date(p.admission_date).toLocaleDateString() : 'N/A'}
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              p.legal_status === 'REMAND'
-                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                : p.legal_status === 'CONVICTED'
-                                ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                                : 'bg-blue-50 text-blue-700 border border-blue-200'
-                            }`}>
-                              {p.legal_status || 'REMAND'}
+                          <td className="px-4 py-3 font-mono text-[#667085]">{p.NIC || '—'}</td>
+                          <td className="px-4 py-3 text-[#667085]">{formatDate(p.admission_date)}</td>
+                          <td className="px-4 py-3">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-slate-50 text-[#12304A] border-[#D9E2EC]">
+                              {formatEnumLabel(p.legal_status)}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-center font-bold">
-                            <span className="px-2 py-0.5 rounded-full bg-[#12304A]/10 text-[#12304A]">
+                          <td className="px-4 py-3 text-center font-semibold">
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#12304A]/10 text-[#12304A]">
                               {p.active_cases || 0} / {p.total_cases || 0}
                             </span>
                           </td>
-                          <td className="py-3 px-4">
-                            {p.next_hearing_date ? (
-                              <span className="font-medium text-emerald-700 flex items-center gap-1">
-                                <Calendar size={12} /> {new Date(p.next_hearing_date).toLocaleDateString()}
-                              </span>
-                            ) : (
-                              <span className="text-[#94A3B8]">No fixture</span>
-                            )}
+                          <td className="px-4 py-3 font-mono text-[#1E5A7A]">{formatDate(p.next_hearing_date)}</td>
+                          <td className="px-4 py-3 text-[#667085]">
+                            {p.sentence_completion_date ? formatDate(p.sentence_completion_date) : 'Remand / Active'}
                           </td>
-                          <td className="py-3 px-4">
-                            {p.sentence_completion_date ? (
-                              <span className="font-mono text-[#12304A]">
-                                {new Date(p.sentence_completion_date).toLocaleDateString()}
-                              </span>
-                            ) : (
-                              <span className="text-[#94A3B8]">Remand / Unsentenced</span>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                onClick={() => {
-                                  setCaseSearch(p.inmate_number);
-                                  handleTabChange('cases');
-                                }}
-                                className="px-2 py-1 bg-white border border-[#D9E2E8] hover:border-[#12304A] text-[#12304A] rounded text-[11px] font-semibold transition-colors"
-                                title="View Cases for this Prisoner"
-                              >
-                                View Cases
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setNewRep(prev => ({ ...prev, inmate_id: p.inmate_id }));
-                                  setShowRepModal(true);
-                                }}
-                                className="px-2 py-1 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded text-[11px] font-semibold transition-colors"
-                                title="Assign Legal Counsel"
-                              >
-                                Counsel
-                              </button>
-                            </div>
+                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInmateDossier(p.inmate_id)}
+                              className="px-2.5 py-1 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded font-semibold text-[11px]"
+                            >
+                              Legal Dossier
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openCreateCaseModal(p.inmate_id)}
+                              className="px-2.5 py-1 border border-[#D9E2EC] hover:bg-[#F4F7F9] text-[#12304A] rounded font-semibold text-[11px]"
+                            >
+                              + Case
+                            </button>
                           </td>
                         </tr>
                       ))}
@@ -1010,1354 +1314,695 @@ export default function LegalDashboard() {
                 </div>
               )}
 
-              {/* Pagination */}
               {prisonerPagination.totalPages > 1 && (
-                <div className="p-3 border-t border-[#D9E2E8] flex justify-between items-center text-xs bg-[#FAFCFD]">
-                  <span className="text-[#667085]">
-                    Page {prisonerPagination.page} of {prisonerPagination.totalPages}
-                  </span>
-                  <div className="flex gap-1">
-                    <button
-                      disabled={prisonerPagination.page <= 1}
-                      onClick={() => setPrisonerPagination(prev => ({ ...prev, page: prev.page - 1 }))}
-                      className="px-2.5 py-1 border rounded disabled:opacity-40"
-                    >
-                      Prev
-                    </button>
-                    <button
-                      disabled={prisonerPagination.page >= prisonerPagination.totalPages}
-                      onClick={() => setPrisonerPagination(prev => ({ ...prev, page: prev.page + 1 }))}
-                      className="px-2.5 py-1 border rounded disabled:opacity-40"
-                    >
-                      Next
-                    </button>
-                  </div>
-                </div>
+                <PaginationFooter
+                  pagination={prisonerPagination}
+                  onPageChange={(nextPage) => fetchRecordsTab(nextPage)}
+                />
               )}
             </div>
           )}
 
-          {/* TAB: LEGAL CASE MANAGEMENT */}
+          {/* TAB B: COURT CASES */}
           {activeTab === 'cases' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm overflow-hidden">
-              <div className="p-4 border-b border-[#D9E2E8] flex flex-col md:flex-row gap-3 justify-between items-center bg-[#FAFCFD]">
-                <div className="flex gap-2 w-full md:w-auto flex-1">
-                  <div className="relative flex-1 max-w-md">
+            <div className="bg-white rounded-2xl border border-[#D9E2EC] shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-[#D9E2EC] flex flex-col lg:flex-row gap-3 justify-between items-stretch lg:items-center bg-[#F4F7F9]/60">
+                <div className="flex flex-wrap gap-2 flex-1">
+                  <div className="relative flex-1 min-w-[210px] max-w-sm">
                     <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" />
                     <input
                       type="text"
-                      placeholder="Search case #, inmate ID, name, or offence..."
+                      placeholder="Search case #, inmate, court, offence..."
                       value={caseSearch}
                       onChange={(e) => setCaseSearch(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') fetchTabData('cases'); }}
-                      className="w-full pl-9 pr-3 py-1.5 border border-[#D9E2E8] rounded-lg text-xs bg-white focus:border-[#6FB8C8]"
+                      onKeyDown={(e) => { if (e.key === 'Enter') fetchCasesTab(1); }}
+                      className="w-full pl-9 pr-3 py-2 border border-[#D9E2EC] rounded-lg text-xs bg-white focus:outline-none focus:border-[#6FB8C8]"
                     />
                   </div>
                   <select
                     value={caseStatusFilter}
                     onChange={(e) => setCaseStatusFilter(e.target.value)}
-                    className="border border-[#D9E2E8] rounded-lg px-2.5 py-1.5 text-xs bg-white text-[#12304A]"
+                    className="border border-[#D9E2EC] rounded-lg px-2.5 py-2 text-xs bg-white text-[#12304A]"
                   >
                     <option value="">All Statuses</option>
-                    <option value="OPEN">Open</option>
-                    <option value="UNDER_REVIEW">Under Review</option>
-                    <option value="PENDING_HEARING">Pending Hearing</option>
-                    <option value="HEARING_COMPLETED">Hearing Completed</option>
-                    <option value="PENDING_ORDER">Pending Order</option>
-                    <option value="CLOSED">Closed</option>
+                    <option value="ACTIVE_GROUP">All Active Cases</option>
+                    <option value="COMPLETED_GROUP">Completed / Closed</option>
+                    {CASE_STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                  <select
+                    value={caseTypeFilter}
+                    onChange={(e) => setCaseTypeFilter(e.target.value)}
+                    className="border border-[#D9E2EC] rounded-lg px-2.5 py-2 text-xs bg-white text-[#12304A]"
+                  >
+                    <option value="">All Court Types</option>
+                    {CASE_TYPE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                  <select
+                    value={casePriorityFilter}
+                    onChange={(e) => setCasePriorityFilter(e.target.value)}
+                    className="border border-[#D9E2EC] rounded-lg px-2.5 py-2 text-xs bg-white text-[#12304A]"
+                  >
+                    <option value="">All Priorities</option>
+                    {PRIORITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                   <button
-                    onClick={() => fetchTabData('cases')}
-                    className="px-3 py-1.5 bg-[#12304A] text-white rounded-lg text-xs font-semibold hover:bg-[#1E5A7A]"
+                    type="button"
+                    onClick={() => fetchCasesTab(1)}
+                    className="px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold"
                   >
                     Filter
                   </button>
                 </div>
                 <button
-                  onClick={() => setShowCaseModal(true)}
-                  className="px-3.5 py-1.5 bg-[#1E5A7A] hover:bg-[#12304A] text-white rounded-lg text-xs font-semibold shadow-sm flex items-center gap-1.5 self-end md:self-auto"
+                  type="button"
+                  onClick={() => openCreateCaseModal()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#1E5A7A] hover:bg-[#12304A] text-white rounded-lg text-xs font-semibold"
                 >
                   <Plus size={14} /> Register Case
                 </button>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-[#FAFCFD] border-b border-[#D9E2E8] font-semibold text-[#667085] uppercase">
-                      <th className="px-4 py-3">Case Reference</th>
-                      <th className="px-4 py-3">Inmate & ID</th>
-                      <th className="px-4 py-3">Court & Location</th>
-                      <th className="px-4 py-3">Offence / Charges</th>
-                      <th className="px-4 py-3">Next Hearing</th>
-                      <th className="px-4 py-3">Priority</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F4F7F9]">
-                    {cases.length === 0 ? (
-                      <tr>
-                        <td colSpan="8" className="text-center py-10 text-[#667085]">
-                          No legal cases found matching the criteria.
-                        </td>
+              {tabLoading ? (
+                <div className="py-12"><LoadingSpinner text="Loading court cases..." /></div>
+              ) : cases.length === 0 ? (
+                <div className="p-12 text-center text-xs text-[#667085]">
+                  <Scale size={32} className="mx-auto mb-2 text-[#667085]/60" />
+                  No court cases match the selected filters.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-[#F4F7F9] text-[#667085] uppercase text-[11px] border-b border-[#D9E2EC]">
+                        <th className="px-4 py-3 font-semibold">Case Reference</th>
+                        <th className="px-4 py-3 font-semibold">Inmate</th>
+                        <th className="px-4 py-3 font-semibold">Court &amp; Type</th>
+                        <th className="px-4 py-3 font-semibold">Offence</th>
+                        <th className="px-4 py-3 font-semibold">Next Hearing</th>
+                        <th className="px-4 py-3 font-semibold">Priority</th>
+                        <th className="px-4 py-3 font-semibold">Status</th>
+                        <th className="px-4 py-3 font-semibold text-right">Actions</th>
                       </tr>
-                    ) : (
-                      cases.map((c) => (
-                        <tr key={c.case_id} className="hover:bg-[#FAFCFD]">
+                    </thead>
+                    <tbody className="divide-y divide-[#D9E2EC]/60 text-[#1F2933]">
+                      {cases.map((c) => (
+                        <tr key={c.case_id} className="hover:bg-[#F4F7F9]/60">
                           <td className="px-4 py-3">
-                            <span className="font-mono font-bold text-[#12304A]">{c.case_number}</span>
-                            <span className="block text-[10px] text-[#667085]">{c.case_type}</span>
+                            <div className="font-mono font-bold text-[#12304A]">{c.case_number}</div>
+                            <span className="text-[10px] text-[#667085]">{c.case_id}</span>
                           </td>
                           <td className="px-4 py-3">
                             <div className="font-semibold text-[#12304A]">{c.inmate_name}</div>
-                            <span className="font-mono text-[10px] text-[#1E5A7A]">ID: {c.inmate_number}</span>
+                            <span className="font-mono text-[10px] text-[#1E5A7A]">{c.inmate_number}</span>
                           </td>
                           <td className="px-4 py-3">
                             <div className="font-medium text-[#12304A]">{c.court_name}</div>
-                            <span className="text-[10px] text-[#667085]">{c.court_location || 'Jurisdiction'}</span>
+                            <span className="text-[10px] text-[#667085]">{formatEnumLabel(c.case_type)}</span>
                           </td>
-                          <td className="px-4 py-3 max-w-xs truncate" title={c.offence}>
-                            {c.offence}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-[#12304A]">
-                            {c.next_hearing_date ? new Date(c.next_hearing_date).toLocaleDateString('en-GB') : '—'}
-                          </td>
+                          <td className="px-4 py-3 max-w-xs truncate" title={c.offence}>{c.offence}</td>
+                          <td className="px-4 py-3 font-mono text-[#12304A]">{formatDate(c.next_hearing_date)}</td>
                           <td className="px-4 py-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              c.priority === 'URGENT' ? 'bg-red-100 text-red-700' :
-                              c.priority === 'HIGH' ? 'bg-amber-100 text-amber-800' :
-                              'bg-gray-100 text-gray-700'
-                            }`}>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${getPriorityBadge(c.priority)}`}>
                               {c.priority}
                             </span>
                           </td>
                           <td className="px-4 py-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                              c.case_status === 'OPEN' ? 'bg-blue-50 text-blue-700 border border-blue-200' :
-                              c.case_status === 'UNDER_REVIEW' ? 'bg-amber-50 text-amber-700 border border-amber-200' :
-                              c.case_status === 'CLOSED' ? 'bg-gray-100 text-gray-600' :
-                              'bg-purple-50 text-purple-700'
-                            }`}>
-                              {c.case_status}
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getCaseStatusBadge(c.case_status)}`}>
+                              {formatEnumLabel(c.case_status)}
                             </span>
                           </td>
-                          <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
                             <button
-                              onClick={async () => {
-                                const full = await legalApi.getCaseById(c.case_id);
-                                setSelectedCase(full.data.data);
-                              }}
-                              className="px-2 py-1 bg-gray-100 hover:bg-gray-200 text-[#12304A] rounded text-[11px] font-medium"
-                              title="View Full Case Dossier"
+                              type="button"
+                              onClick={() => handleOpenCaseDossier(c.case_id)}
+                              className="px-2 py-1 rounded border border-[#D9E2EC] text-[#12304A] hover:bg-[#F4F7F9] font-semibold text-[11px]"
                             >
-                              View Dossier
+                              Dossier
                             </button>
                             <button
-                              onClick={() => {
-                                setNewHearing(prev => ({ ...prev, case_id: c.case_id, court_name: c.court_name }));
-                                setShowHearingModal(true);
-                              }}
-                              className="px-2 py-1 bg-[#1E5A7A] hover:bg-[#12304A] text-white rounded text-[11px] font-medium"
-                              title="Schedule Hearing for Case"
+                              type="button"
+                              onClick={() => openEditCaseModal(c)}
+                              className="px-2 py-1 rounded border border-[#D9E2EC] text-[#1E5A7A] hover:bg-[#F4F7F9] font-semibold text-[11px]"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openScheduleHearingModal(c)}
+                              className="px-2 py-1 rounded bg-[#1E5A7A] hover:bg-[#12304A] text-white font-semibold text-[11px]"
                             >
                               + Hearing
                             </button>
                           </td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Pagination */}
-              {casesPagination.totalPages > 1 && (
-                <div className="flex items-center justify-between px-4 py-3 border-t border-[#D9E2E8] bg-[#FAFCFD] text-xs">
-                  <span className="text-[#667085]">
-                    Showing Page {casesPagination.page} of {casesPagination.totalPages} ({casesPagination.total} total cases)
-                  </span>
-                  <div className="flex gap-2">
-                    <button
-                      disabled={casesPagination.page <= 1}
-                      onClick={() => {
-                        setCasesPagination(p => ({ ...p, page: p.page - 1 }));
-                        fetchTabData('cases');
-                      }}
-                      className="px-2.5 py-1 border border-[#D9E2E8] rounded disabled:opacity-40"
-                    >
-                      Previous
-                    </button>
-                    <button
-                      disabled={casesPagination.page >= casesPagination.totalPages}
-                      onClick={() => {
-                        setCasesPagination(p => ({ ...p, page: p.page + 1 }));
-                        fetchTabData('cases');
-                      }}
-                      className="px-2.5 py-1 border border-[#D9E2E8] rounded disabled:opacity-40"
-                    >
-                      Next
-                    </button>
-                  </div>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
+              )}
+
+              {casesPagination.totalPages > 1 && (
+                <PaginationFooter
+                  pagination={casesPagination}
+                  onPageChange={(nextPage) => fetchCasesTab(nextPage)}
+                />
               )}
             </div>
           )}
 
-          {/* TAB: COURT HEARINGS */}
+          {/* TAB C: COURT HEARINGS */}
           {activeTab === 'hearings' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm p-5">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6 pb-4 border-b border-[#D9E2E8]">
-                <div>
-                  <h2 className="text-sm font-bold text-[#12304A]">Court Hearing Calendar & Proceedings</h2>
-                  <p className="text-xs text-[#667085]">Manage judicial production, trial schedules, and record hearing outcomes.</p>
-                </div>
-                <div className="flex items-center gap-2">
+            <div className="bg-white rounded-2xl border border-[#D9E2EC] shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-[#D9E2EC] flex flex-col lg:flex-row gap-3 justify-between items-stretch lg:items-center bg-[#F4F7F9]/60">
+                <div className="flex flex-wrap gap-2 flex-1">
+                  <div className="relative flex-1 min-w-[200px] max-w-xs">
+                    <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" />
+                    <input
+                      type="text"
+                      placeholder="Search hearing, case #, inmate, court..."
+                      value={hearingSearch}
+                      onChange={(e) => setHearingSearch(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') fetchHearingsTab(1); }}
+                      className="w-full pl-9 pr-3 py-2 border border-[#D9E2EC] rounded-lg text-xs bg-white focus:outline-none focus:border-[#6FB8C8]"
+                    />
+                  </div>
                   <input
                     type="date"
                     value={hearingDateFilter}
                     onChange={(e) => setHearingDateFilter(e.target.value)}
-                    className="border border-[#D9E2E8] rounded-lg px-2.5 py-1 text-xs bg-white"
+                    className="border border-[#D9E2EC] rounded-lg px-2.5 py-2 text-xs bg-white text-[#12304A]"
                   />
                   <select
                     value={hearingStatusFilter}
                     onChange={(e) => setHearingStatusFilter(e.target.value)}
-                    className="border border-[#D9E2E8] rounded-lg px-2.5 py-1 text-xs bg-white"
+                    className="border border-[#D9E2EC] rounded-lg px-2.5 py-2 text-xs bg-white text-[#12304A]"
                   >
                     <option value="">All Statuses</option>
-                    <option value="SCHEDULED">Scheduled</option>
-                    <option value="COMPLETED">Completed</option>
-                    <option value="POSTPONED">Postponed</option>
-                    <option value="AWAITING_OUTCOME">Awaiting Outcome</option>
+                    {HEARING_STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                  <select
+                    value={hearingScopeFilter}
+                    onChange={(e) => setHearingScopeFilter(e.target.value)}
+                    className="border border-[#D9E2EC] rounded-lg px-2.5 py-2 text-xs bg-white text-[#12304A]"
+                  >
+                    <option value="">All Dates</option>
+                    <option value="UPCOMING">Upcoming</option>
+                    <option value="OVERDUE">Overdue Only</option>
+                    <option value="TODAY">Today Only</option>
                   </select>
                   <button
-                    onClick={() => setShowHearingModal(true)}
-                    className="px-3 py-1 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold flex items-center gap-1"
+                    type="button"
+                    onClick={() => fetchHearingsTab(1)}
+                    className="px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold"
                   >
-                    <Plus size={13} /> Schedule Hearing
+                    Filter
                   </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => openScheduleHearingModal()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#1E5A7A] hover:bg-[#12304A] text-white rounded-lg text-xs font-semibold"
+                >
+                  <Plus size={14} /> Schedule Hearing
+                </button>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-[#FAFCFD] border-b border-[#D9E2E8] font-semibold text-[#667085] uppercase">
-                      <th className="px-4 py-3">Hearing Date & Time</th>
-                      <th className="px-4 py-3">Case Reference</th>
-                      <th className="px-4 py-3">Inmate Name</th>
-                      <th className="px-4 py-3">Court & Room</th>
-                      <th className="px-4 py-3">Judge / Magistrate</th>
-                      <th className="px-4 py-3">Type</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F4F7F9]">
-                    {hearings.length === 0 ? (
-                      <tr>
-                        <td colSpan="8" className="text-center py-10 text-[#667085]">
-                          No court hearings found for selected criteria.
-                        </td>
+              {tabLoading ? (
+                <div className="py-12"><LoadingSpinner text="Loading court hearings..." /></div>
+              ) : hearings.length === 0 ? (
+                <div className="p-12 text-center text-xs text-[#667085]">
+                  <Calendar size={32} className="mx-auto mb-2 text-[#667085]/60" />
+                  No court hearings found for the selected criteria.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-[#F4F7F9] text-[#667085] uppercase text-[11px] border-b border-[#D9E2EC]">
+                        <th className="px-4 py-3 font-semibold">Hearing Ref</th>
+                        <th className="px-4 py-3 font-semibold">Date &amp; Time</th>
+                        <th className="px-4 py-3 font-semibold">Case &amp; Inmate</th>
+                        <th className="px-4 py-3 font-semibold">Court &amp; Room</th>
+                        <th className="px-4 py-3 font-semibold">Type</th>
+                        <th className="px-4 py-3 font-semibold">Status</th>
+                        <th className="px-4 py-3 font-semibold text-right">Actions</th>
                       </tr>
-                    ) : (
-                      hearings.map((h) => (
-                        <tr key={h.hearing_id} className="hover:bg-[#FAFCFD]">
-                          <td className="px-4 py-3">
-                            <span className="font-bold text-[#12304A] block">
-                              {new Date(h.hearing_date).toLocaleDateString('en-GB')}
-                            </span>
-                            <span className="font-mono text-[#667085] text-[10px]">{h.hearing_time}</span>
-                          </td>
-                          <td className="px-4 py-3 font-mono font-medium text-[#1E5A7A]">
-                            {h.case_number}
-                          </td>
-                          <td className="px-4 py-3 font-semibold text-[#12304A]">
-                            {h.inmate_name}
-                            <span className="block text-[10px] font-mono text-[#667085]">
-                              {h.inmate_number || `IN${String(h.inmate_id).padStart(3, '0')}`}
-                              {h.hearing_code && ` · Hearing: ${h.hearing_code}`}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="font-medium text-[#12304A]">{h.court_name}</div>
-                            <span className="text-[10px] text-[#667085]">{h.court_room || 'Room 01'}</span>
-                          </td>
-                          <td className="px-4 py-3 text-[#667085]">
-                            {h.judge_name || 'Presiding Judicial Officer'}
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-gray-100 text-gray-700">
-                              {h.hearing_type}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                              h.hearing_status === 'SCHEDULED' ? 'bg-blue-50 text-blue-700' :
-                              h.hearing_status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-700' :
-                              h.hearing_status === 'POSTPONED' ? 'bg-amber-50 text-amber-700' :
-                              'bg-gray-100 text-gray-700'
-                            }`}>
-                              {h.hearing_status}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            <button
-                              onClick={() => {
-                                setSelectedHearing(h);
-                                setOutcomeData({
-                                  hearing_status: h.hearing_status === 'SCHEDULED' ? 'COMPLETED' : h.hearing_status,
-                                  outcome: h.outcome || '',
-                                  next_hearing_date: h.next_hearing_date ? h.next_hearing_date.split('T')[0] : '',
-                                  remarks: h.remarks || ''
-                                });
-                                setShowOutcomeModal(true);
-                              }}
-                              className="px-2 py-1 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded text-[11px] font-medium"
-                            >
-                              Log Outcome
-                            </button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#D9E2EC]/60 text-[#1F2933]">
+                      {hearings.map((h) => {
+                        const overdue = Number(h.is_overdue) === 1;
+                        return (
+                          <tr
+                            key={h.hearing_id}
+                            onClick={() => handleOpenHearingDetail(h.hearing_id)}
+                            className={`cursor-pointer transition-colors ${
+                              overdue ? 'bg-red-50/40 hover:bg-red-50/80' : 'hover:bg-[#F4F7F9]/60'
+                            }`}
+                          >
+                            <td className="px-4 py-3 font-mono font-bold text-[#12304A]">
+                              {h.hearing_code || h.hearing_id}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-[#12304A]">{formatDate(h.hearing_date)}</div>
+                              <span className="font-mono text-[10px] text-[#667085]">{h.hearing_time || '09:30:00'}</span>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-mono font-semibold text-[#1E5A7A]">{h.case_number}</div>
+                              <div className="text-[11px] text-[#12304A]">{h.inmate_name} ({h.inmate_number})</div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-medium text-[#12304A]">{h.court_name}</div>
+                              <span className="text-[10px] text-[#667085]">{h.court_room || 'Room 01'}</span>
+                            </td>
+                            <td className="px-4 py-3 text-[#667085]">{formatEnumLabel(h.hearing_type)}</td>
+                            <td className="px-4 py-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getHearingStatusBadge(h.hearing_status, overdue)}`}>
+                                {overdue ? 'Overdue' : formatEnumLabel(h.hearing_status)}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenHearingDetail(h.hearing_id)}
+                                className="px-2.5 py-1 rounded border border-[#D9E2EC] text-[#12304A] hover:bg-[#F4F7F9] font-semibold text-[11px]"
+                              >
+                                Details
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditHearingModal(h)}
+                                className="px-2.5 py-1 rounded bg-[#12304A] hover:bg-[#1E5A7A] text-white font-semibold text-[11px]"
+                              >
+                                Edit / Outcome
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {hearingsPagination.totalPages > 1 && (
+                <PaginationFooter
+                  pagination={hearingsPagination}
+                  onPageChange={(nextPage) => fetchHearingsTab(nextPage)}
+                />
+              )}
             </div>
           )}
 
-          {/* TAB: COURT ORDERS & DOCUMENTS */}
+          {/* TAB D: LEGAL DOCUMENTS */}
           {activeTab === 'documents' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm p-5">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6 pb-4 border-b border-[#D9E2E8]">
-                <div>
-                  <h2 className="text-sm font-bold text-[#12304A]">Privileged Court Orders & Document Repository</h2>
-                  <p className="text-xs text-[#667085]">Certified warrants, committal directives, bail orders, and appeal petitions.</p>
-                </div>
-                <div className="flex items-center gap-2">
+            <div className="bg-white rounded-2xl border border-[#D9E2EC] shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-[#D9E2EC] flex flex-col lg:flex-row gap-3 justify-between items-stretch lg:items-center bg-[#F4F7F9]/60">
+                <div className="flex flex-wrap gap-2 flex-1">
+                  <div className="relative flex-1 min-w-[200px] max-w-sm">
+                    <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" />
+                    <input
+                      type="text"
+                      placeholder="Search doc ref, title, case #, inmate..."
+                      value={docSearch}
+                      onChange={(e) => setDocSearch(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') fetchDocumentsTab(1); }}
+                      className="w-full pl-9 pr-3 py-2 border border-[#D9E2EC] rounded-lg text-xs bg-white focus:outline-none focus:border-[#6FB8C8]"
+                    />
+                  </div>
                   <select
                     value={docTypeFilter}
                     onChange={(e) => setDocTypeFilter(e.target.value)}
-                    className="border border-[#D9E2E8] rounded-lg px-2.5 py-1 text-xs bg-white"
+                    className="border border-[#D9E2EC] rounded-lg px-2.5 py-2 text-xs bg-white text-[#12304A]"
                   >
                     <option value="">All Document Types</option>
-                    <option value="COURT_ORDER">Court Order</option>
-                    <option value="BAIL_ORDER">Bail Order</option>
-                    <option value="WARRANT">Warrant</option>
-                    <option value="APPEAL">Appeal Petition</option>
-                    <option value="CHARGE_SHEET">Charge Sheet</option>
-                    <option value="VERDICT">Judicial Verdict</option>
+                    {DOCUMENT_TYPE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                  <select
+                    value={docStatusFilter}
+                    onChange={(e) => setDocStatusFilter(e.target.value)}
+                    className="border border-[#D9E2EC] rounded-lg px-2.5 py-2 text-xs bg-white text-[#12304A]"
+                  >
+                    <option value="">All Verification Statuses</option>
+                    {DOCUMENT_STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                   <button
-                    onClick={() => setShowDocModal(true)}
-                    className="px-3 py-1 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold flex items-center gap-1"
+                    type="button"
+                    onClick={() => fetchDocumentsTab(1)}
+                    className="px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold"
                   >
-                    <Plus size={13} /> Archive Document
+                    Filter
                   </button>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {documents.map((d) => (
-                  <div key={d.document_id} className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:border-[#6FB8C8] transition-all">
-                    <div className="flex justify-between items-start">
-                      <div className="flex items-start gap-3">
-                        <div className="w-9 h-9 rounded-lg bg-[#12304A]/10 text-[#12304A] flex items-center justify-center flex-shrink-0 mt-0.5">
-                          <ScrollText size={18} />
-                        </div>
-                        <div>
-                          <h3 className="font-bold text-xs text-[#12304A]">{d.title}</h3>
-                          <div className="text-[11px] text-[#667085] mt-0.5">
-                            Ref: <span className="font-mono font-medium text-[#1E5A7A]">{d.document_reference}</span> · Type: <span className="font-semibold">{d.document_type}</span>
-                          </div>
-                          <div className="text-[11px] text-[#667085] mt-1">
-                            Inmate: <strong className="text-[#12304A]">{d.inmate_name}</strong> ({d.inmate_number || `IN${String(d.inmate_id).padStart(3, '0')}`})
-                            {d.case_number && ` · Case: ${d.case_number}`}
-                          </div>
-                          {d.remarks && (
-                            <p className="text-[10px] text-[#64748B] bg-white p-1.5 rounded border border-[#E2E8F0] mt-2">
-                              {d.remarks}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                        d.verification_status === 'VERIFIED' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
-                      }`}>
-                        {d.verification_status}
-                      </span>
-                    </div>
-
-                    <div className="flex justify-between items-center mt-4 pt-3 border-t border-[#E5E7EB] text-[10px] text-[#667085]">
-                      <span>Archived: {new Date(d.created_at).toLocaleDateString()}</span>
-                      <button
-                        onClick={() => handleDownloadDoc(d.document_id, d.original_name)}
-                        className="inline-flex items-center gap-1 text-[#1E5A7A] hover:text-[#12304A] font-semibold text-xs"
-                      >
-                        <Download size={13} /> Certified Copy
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* TAB: SENTENCE & RELEASE INFORMATION */}
-          {activeTab === 'sentences' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm p-5">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6 pb-4 border-b border-[#D9E2E8]">
-                <div>
-                  <h2 className="text-sm font-bold text-[#12304A]">Certified Sentence & Legal Release Ledger</h2>
-                  <p className="text-xs text-[#667085]">Verified judicial terms, committal orders, and calculated completion dates.</p>
-                </div>
-                <div className="relative max-w-xs w-full">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" />
-                  <input
-                    type="text"
-                    placeholder="Search by inmate # or name..."
-                    value={sentenceSearch}
-                    onChange={(e) => setSentenceSearch(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') fetchTabData('sentences'); }}
-                    className="w-full pl-8 pr-3 py-1 border border-[#D9E2E8] rounded-lg text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-[#FAFCFD] border-b border-[#D9E2E8] font-semibold text-[#667085] uppercase">
-                      <th className="px-4 py-3">Inmate</th>
-                      <th className="px-4 py-3">Legal Status</th>
-                      <th className="px-4 py-3">Sentence Directive</th>
-                      <th className="px-4 py-3">Commenced Date</th>
-                      <th className="px-4 py-3">Completion Date</th>
-                      <th className="px-4 py-3">Court Order Ref</th>
-                      <th className="px-4 py-3">Verification</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F4F7F9]">
-                    {sentences.length === 0 ? (
-                      <tr>
-                        <td colSpan="7" className="text-center py-10 text-[#667085]">
-                          No sentence records found.
-                        </td>
-                      </tr>
-                    ) : (
-                      sentences.map((s) => (
-                        <tr key={s.inmate_id} className="hover:bg-[#FAFCFD]">
-                          <td className="px-4 py-3">
-                            <span className="font-semibold text-[#12304A] block">{s.full_name}</span>
-                            <span className="font-mono text-[10px] text-[#667085]">ID: {s.inmate_number}</span>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                              s.legal_status === 'CONVICTED' ? 'bg-indigo-50 text-indigo-700' : 'bg-amber-50 text-amber-700'
-                            }`}>
-                              {s.legal_status}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 max-w-xs truncate" title={s.sentence_details || 'Term pending court verdict'}>
-                            {s.sentence_details || 'Pending judicial adjudication'}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-[#12304A]">
-                            {s.sentence_start_date ? new Date(s.sentence_start_date).toLocaleDateString('en-GB') : (s.admission_date ? new Date(s.admission_date).toLocaleDateString('en-GB') : '—')}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-[#12304A]">
-                            {s.sentence_end_date ? new Date(s.sentence_end_date).toLocaleDateString('en-GB') : (s.sentence_completion_date ? new Date(s.sentence_completion_date).toLocaleDateString('en-GB') : 'Under Trial')}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-[#1E5A7A]">
-                            {s.court_order_reference || (s.case_number ? `CASE-${s.case_number}` : 'VERIFIED-WARRANT')}
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                              <CheckCircle2 size={10} /> Certified
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* TAB: LEGAL AID & REPRESENTATION */}
-          {activeTab === 'legalaid' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm p-5">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6 pb-4 border-b border-[#D9E2E8]">
-                <div>
-                  <h2 className="text-sm font-bold text-[#12304A]">Privileged Legal Aid & Representation Ledger</h2>
-                  <p className="text-xs text-[#667085]">Official legal counsel records, Legal Aid Commission appointments, and attorney-client privileges.</p>
-                </div>
                 <button
-                  onClick={() => setShowRepModal(true)}
-                  className="px-3 py-1 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold flex items-center gap-1"
+                  type="button"
+                  onClick={() => openUploadDocModal()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#1E5A7A] hover:bg-[#12304A] text-white rounded-lg text-xs font-semibold"
                 >
-                  <Plus size={13} /> Assign Legal Counsel
+                  <Plus size={14} /> Upload Document
                 </button>
               </div>
 
-              <div className="divide-y divide-[#F4F7F9]">
-                {representations.map((r) => (
-                  <div key={r.representation_id} className="py-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+              {tabLoading ? (
+                <div className="py-12"><LoadingSpinner text="Loading legal documents..." /></div>
+              ) : documents.length === 0 ? (
+                <div className="p-12 text-center text-xs text-[#667085]">
+                  <ScrollText size={32} className="mx-auto mb-2 text-[#667085]/60" />
+                  No legal documents found for the selected filter.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-[#F4F7F9] text-[#667085] uppercase text-[11px] border-b border-[#D9E2EC]">
+                        <th className="px-4 py-3 font-semibold">Reference</th>
+                        <th className="px-4 py-3 font-semibold">Document Name</th>
+                        <th className="px-4 py-3 font-semibold">Related Case</th>
+                        <th className="px-4 py-3 font-semibold">Inmate</th>
+                        <th className="px-4 py-3 font-semibold">Type &amp; Size</th>
+                        <th className="px-4 py-3 font-semibold">Uploaded</th>
+                        <th className="px-4 py-3 font-semibold">Status</th>
+                        <th className="px-4 py-3 font-semibold text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#D9E2EC]/60 text-[#1F2933]">
+                      {documents.map((d) => (
+                        <tr key={d.document_id} className="hover:bg-[#F4F7F9]/60">
+                          <td className="px-4 py-3 font-mono font-bold text-[#1E5A7A]">{d.document_reference}</td>
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-[#12304A]">{d.title}</div>
+                            {d.original_name && (
+                              <span className="text-[10px] text-[#667085]">{d.original_name}</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-[#12304A]">{d.case_number || 'General File'}</td>
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-[#12304A]">{d.inmate_name}</div>
+                            <span className="font-mono text-[10px] text-[#667085]">{d.inmate_number}</span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="text-[#12304A]">{formatEnumLabel(d.document_type)}</div>
+                            <span className="text-[10px] text-[#667085]">{formatFileSize(d.file_size)}</span>
+                          </td>
+                          <td className="px-4 py-3 text-[#667085]">{formatDate(d.created_at)}</td>
+                          <td className="px-4 py-3">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getDocumentStatusBadge(d.verification_status)}`}>
+                              {formatEnumLabel(d.verification_status)}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handlePreviewDocument(d)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#D9E2EC] text-[#12304A] hover:bg-[#F4F7F9] font-semibold text-[11px]"
+                            >
+                              <Eye size={12} /> View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadDocument(d)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1E5A7A] hover:bg-[#12304A] text-white font-semibold text-[11px]"
+                            >
+                              <Download size={12} /> Download
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {documentsPagination.totalPages > 1 && (
+                <PaginationFooter
+                  pagination={documentsPagination}
+                  onPageChange={(nextPage) => fetchDocumentsTab(nextPage)}
+                />
+              )}
+            </div>
+          )}
+
+          {/* TAB E: LEGAL REPORTS */}
+          {activeTab === 'reports' && (
+            <div className="space-y-6">
+              <div className="bg-white rounded-2xl border border-[#D9E2EC] shadow-sm p-5">
+                <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#D9E2EC]">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-[#12304A] text-sm">{r.representative_name}</span>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700">
-                          {r.representation_type}
-                        </span>
-                        {r.bar_registration_number && (
-                          <span className="font-mono text-[10px] text-[#667085] bg-gray-100 px-1.5 py-0.5 rounded">
-                            {r.bar_registration_number}
-                          </span>
-                        )}
+                      <label className="block text-xs font-semibold text-[#12304A] mb-1">Report Type</label>
+                      <select
+                        value={reportType}
+                        onChange={(e) => setReportType(e.target.value)}
+                        className="w-full border border-[#D9E2EC] rounded-lg px-3 py-2 text-xs bg-white text-[#12304A]"
+                      >
+                        {LEGAL_REPORT_TYPES.map((r) => (
+                          <option key={r.value} value={r.value}>{r.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#12304A] mb-1">From Date</label>
+                      <input
+                        type="date"
+                        value={reportStartDate}
+                        onChange={(e) => setReportStartDate(e.target.value)}
+                        className="w-full border border-[#D9E2EC] rounded-lg px-3 py-2 text-xs bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#12304A] mb-1">To Date</label>
+                      <input
+                        type="date"
+                        value={reportEndDate}
+                        onChange={(e) => setReportEndDate(e.target.value)}
+                        className="w-full border border-[#D9E2EC] rounded-lg px-3 py-2 text-xs bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={fetchReportTab}
+                      disabled={loadingReport}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold"
+                    >
+                      <RefreshCw size={13} className={loadingReport ? 'animate-spin' : ''} /> Run Report
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D9E2EC] text-[#12304A] hover:bg-[#F4F7F9] rounded-lg text-xs font-semibold"
+                    >
+                      <Printer size={13} /> Print
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingReport}
+                      onClick={() => handleExportReport('PDF')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#1E5A7A] hover:bg-[#12304A] disabled:opacity-60 text-white rounded-lg text-xs font-semibold"
+                    >
+                      <FileDown size={13} /> Export PDF
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingReport}
+                      onClick={() => handleExportReport('EXCEL')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-800 rounded-lg text-xs font-semibold"
+                    >
+                      <FileSpreadsheet size={13} /> Export Excel
+                    </button>
+                  </div>
+                </div>
+
+                {loadingReport ? (
+                  <div className="py-12"><LoadingSpinner text="Compiling prison legal report..." /></div>
+                ) : reportData ? (
+                  <div className="mt-5 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-[#12304A]">{reportData.title || formatEnumLabel(reportType)}</h3>
+                        <p className="text-xs text-[#667085]">
+                          Institution: <strong>{reportData.prisonName || displayPrison}</strong> · Generated: {reportData.generatedAt ? new Date(reportData.generatedAt).toLocaleString('en-GB') : todayFormatted}
+                        </p>
                       </div>
-                      <div className="text-[#667085] mt-1">
-                        Chambers/Org: <strong className="text-[#12304A]">{r.firm_organization || 'Independent Legal Chambers'}</strong>
-                      </div>
-                      <div className="text-[#667085] mt-0.5 flex flex-wrap gap-3">
-                        <span>Representing Inmate: <strong className="text-[#12304A]">{r.inmate_name}</strong> ({r.inmate_number || `IN${String(r.inmate_id).padStart(3, '0')}`})</span>
-                        {r.contact_phone && <span>Phone: <span className="font-mono">{r.contact_phone}</span></span>}
-                        {r.contact_email && <span>Email: {r.contact_email}</span>}
-                      </div>
-                      {r.consultation_notes && (
-                        <div className="mt-2 text-[11px] text-[#1E3A8A] bg-blue-50/60 p-2 rounded border border-blue-100 max-w-2xl">
-                          <strong className="block text-[10px] uppercase tracking-wider text-[#1E3A8A]">Privileged Consultation Log:</strong>
-                          {r.consultation_notes}
+                      {reportData.summary && (
+                        <div className="flex flex-wrap gap-2">
+                          {Object.entries(reportData.summary).map(([k, v]) => (
+                            <div key={k} className="px-3 py-1.5 rounded-lg bg-[#F4F7F9] border border-[#D9E2EC] text-xs">
+                              <span className="text-[#667085] mr-1.5 capitalize">{k.replace(/([A-Z])/g, ' $1')}:</span>
+                              <strong className="text-[#12304A]">{String(v)}</strong>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
-                    <div className="text-right flex-shrink-0">
-                      <span className="block text-[10px] text-[#667085]">Appointed: {new Date(r.appointment_date).toLocaleDateString()}</span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 mt-1 inline-block">
-                        {r.status}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
 
-          {/* TAB: CASE UPDATES (CHRONOLOGICAL EVENT LOG) */}
-          {activeTab === 'updates' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm p-5">
-              <div className="flex justify-between items-center mb-6 pb-4 border-b border-[#D9E2E8]">
-                <div>
-                  <h2 className="text-sm font-bold text-[#12304A] flex items-center gap-2">
-                    <Clock size={16} className="text-[#1E5A7A]" /> Legal Case Activity & Hearing Proceedings Ledger
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Chronological audit stream of court filings, hearing outcomes, judicial orders, and case entries.
-                  </p>
-                </div>
-                <button
-                  onClick={() => fetchTabData('updates')}
-                  className="px-3 py-1.5 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
-                >
-                  <RefreshCw size={13} /> Refresh Ledger
-                </button>
-              </div>
-
-              {caseUpdates.length === 0 ? (
-                <div className="py-12 text-center text-xs text-[#667085]">
-                  <Clock size={32} className="mx-auto mb-2 text-[#94A3B8]" />
-                  No legal activity events logged yet.
-                </div>
-              ) : (
-                <div className="relative border-l-2 border-[#D9E2E8] ml-4 space-y-6 py-2">
-                  {caseUpdates.map((ev, idx) => (
-                    <div key={idx} className="relative pl-6">
-                      {/* Timeline dot */}
-                      <span className={`absolute -left-[9px] top-1.5 w-4 h-4 rounded-full border-2 border-white flex items-center justify-center ${
-                        ev.event_type === 'HEARING_OUTCOME'
-                          ? 'bg-blue-600'
-                          : ev.event_type === 'DOCUMENT_FILED'
-                          ? 'bg-indigo-600'
-                          : 'bg-emerald-600'
-                      }`}></span>
-                      <div className="bg-[#FAFCFD] border border-[#D9E2E8] rounded-xl p-4 shadow-sm hover:border-[#6FB8C8] transition-all">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                          <div className="flex items-center gap-2">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              ev.event_type === 'HEARING_OUTCOME'
-                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                : ev.event_type === 'DOCUMENT_FILED'
-                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            }`}>
-                              {ev.event_type ? ev.event_type.replace('_', ' ') : 'EVENT'}
-                            </span>
-                            <span className="font-mono text-xs font-bold text-[#12304A]">
-                              Case: {ev.case_number}
-                            </span>
-                            <span className="text-xs text-[#667085]">
-                              · Inmate: <strong className="text-[#12304A]">{ev.inmate_name}</strong> ({ev.inmate_number})
-                            </span>
-                          </div>
-                          <span className="text-[11px] font-mono text-[#667085]">
-                            {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : ev.event_date}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#12304A] font-medium leading-relaxed">
-                          {ev.summary}
-                        </p>
-                        <div className="mt-2.5 pt-2 border-t border-[#E2E8F0] flex items-center justify-between text-[11px] text-[#667085]">
-                          <span>Status: <strong className="text-[#12304A]">{ev.status}</strong></span>
-                          <button
-                            onClick={() => {
-                              setCaseSearch(ev.case_number);
-                              handleTabChange('cases');
-                            }}
-                            className="text-[#1E5A7A] hover:underline font-semibold"
-                          >
-                            View Case Record →
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* TAB: REPORTS */}
-          {activeTab === 'reports' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm p-5">
-              <div className="flex justify-between items-center mb-6 pb-4 border-b border-[#D9E2E8]">
-                <div>
-                  <h2 className="text-sm font-bold text-[#12304A]">Correctional Legal Affairs Reports</h2>
-                  <p className="text-xs text-[#667085]">Generate official institutional summaries and judicial audit figures.</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={reportType}
-                    onChange={(e) => {
-                      setReportType(e.target.value);
-                      legalApi.getReports({ type: e.target.value }).then(r => setReportData(r.data.data));
-                    }}
-                    className="border border-[#D9E2E8] rounded-lg px-2.5 py-1 text-xs bg-white"
-                  >
-                    <option value="CASES_BY_STATUS">Legal Cases by Status</option>
-                    <option value="UPCOMING_HEARINGS">Upcoming Court Hearings Schedule</option>
-                    <option value="COURT_ORDERS">Court Orders & Warrants Summary</option>
-                  </select>
-                </div>
-              </div>
-
-              {reportData && (
-                <div className="p-4 bg-[#FAFCFD] rounded-xl border border-[#D9E2E8]">
-                  <h3 className="font-bold text-xs text-[#12304A] mb-3 uppercase tracking-wider">
-                    Report Type: {reportData.reportType || reportType}
-                  </h3>
-                  <div className="text-xs text-[#667085] mb-4">
-                    Generated on: {reportData.generatedAt ? new Date(reportData.generatedAt).toLocaleString() : new Date().toLocaleString()}
-                  </div>
-
-                  {Array.isArray(reportData.data) ? (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs border-collapse">
-                        <thead>
-                          <tr className="bg-white border-b border-[#D9E2E8] text-[#667085] font-semibold">
-                            {Object.keys(reportData.data[0] || {}).map(k => (
-                              <th key={k} className="px-3 py-2 capitalize">{k.replace(/_/g, ' ')}</th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#E5E7EB]">
-                          {reportData.data.map((row, idx) => (
-                            <tr key={idx} className="hover:bg-white">
-                              {Object.values(row).map((val, cIdx) => (
-                                <td key={cIdx} className="px-3 py-2">{String(val)}</td>
+                    {Array.isArray(reportData.data) && reportData.data.length > 0 ? (
+                      <div className="overflow-x-auto border border-[#D9E2EC] rounded-xl">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-[#F4F7F9] border-b border-[#D9E2EC] text-[#667085] uppercase text-[11px]">
+                              {Object.keys(reportData.data[0]).map((col) => (
+                                <th key={col} className="px-3.5 py-2.5 font-semibold whitespace-nowrap">
+                                  {col.replace(/_/g, ' ')}
+                                </th>
                               ))}
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                      {Object.entries(reportData).map(([k, v]) => (
-                        <div key={k} className="p-3 bg-white rounded-lg border border-[#D9E2E8]">
-                          <span className="text-[10px] text-[#667085] uppercase tracking-wider block">{k.replace(/([A-Z])/g, ' $1')}</span>
-                          <span className="text-lg font-bold text-[#12304A]">{String(v)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* TAB: NOTIFICATIONS */}
-          {activeTab === 'notifications' && (
-            <div className="bg-white rounded-xl border border-[#D9E2E8] shadow-sm p-5">
-              <div className="flex justify-between items-center mb-6 pb-4 border-b border-[#D9E2E8]">
-                <div>
-                  <h2 className="text-sm font-bold text-[#12304A]">Legal & Judicial Notifications</h2>
-                  <p className="text-xs text-[#667085]">Timely alerts for hearing productions, court orders, and counsel appointments.</p>
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                {notifications.map((n) => (
-                  <div
-                    key={n.notification_id}
-                    className={`p-4 rounded-xl border text-xs transition-colors flex items-start justify-between ${
-                      n.is_read ? 'bg-white border-[#E2E8F0] opacity-80' : 'bg-blue-50/40 border-blue-200'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-[#12304A]">{n.title}</span>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-gray-100 text-gray-700">
-                          {n.type}
-                        </span>
+                          </thead>
+                          <tbody className="divide-y divide-[#D9E2EC]/60 text-[#1F2933]">
+                            {reportData.data.map((row, rIdx) => (
+                              <tr key={rIdx} className="hover:bg-[#F4F7F9]/60">
+                                {Object.entries(row).map(([col, val]) => (
+                                  <td key={col} className="px-3.5 py-2.5 whitespace-nowrap">
+                                    {col.includes('date') || col === 'created_at' || col === 'updated_at'
+                                      ? formatDate(val)
+                                      : (val ?? '—')}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       </div>
-                      <p className="text-[#667085] mt-1">{n.message}</p>
-                      <span className="text-[10px] text-[#94A3B8] font-mono mt-2 block">
-                        {new Date(n.created_at).toLocaleString()}
-                      </span>
-                    </div>
-                    {!n.is_read && (
-                      <button
-                        onClick={() => handleMarkNotification(n.notification_id)}
-                        className="text-xs font-semibold text-[#1E5A7A] hover:underline whitespace-nowrap"
-                      >
-                        Mark as Read
-                      </button>
+                    ) : (
+                      <div className="p-10 text-center text-xs text-[#667085] border border-[#D9E2EC] rounded-xl bg-[#F4F7F9]/40">
+                        No matching database records found for this report criteria.
+                      </div>
                     )}
                   </div>
-                ))}
+                ) : null}
               </div>
             </div>
           )}
         </>
       )}
 
-      {/* MODAL 1: REGISTER LEGAL CASE */}
-      {showCaseModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center mb-4 pb-2 border-b border-[#D9E2E8]">
-              <h3 className="font-bold text-base text-[#12304A] flex items-center gap-2">
-                <Scale size={18} className="text-[#1E5A7A]" /> Register New Legal Case
-              </h3>
-              <button onClick={() => setShowCaseModal(false)} className="text-gray-400 hover:text-gray-600">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleCreateCase} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Inmate ID *</label>
-                  <input
-                    type="number"
-                    required
-                    placeholder="e.g. 1"
-                    value={newCase.inmate_id}
-                    onChange={(e) => setNewCase({ ...newCase, inmate_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Case Reference # *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. HC-COL-2026-902"
-                    value={newCase.case_number}
-                    onChange={(e) => setNewCase({ ...newCase, case_number: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Court Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newCase.court_name}
-                    onChange={(e) => setNewCase({ ...newCase, court_name: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Court Location</label>
-                  <input
-                    type="text"
-                    value={newCase.court_location}
-                    onChange={(e) => setNewCase({ ...newCase, court_location: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Offence / Legal Indictment *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Charges under Penal Code Sec 380"
-                  value={newCase.offence}
-                  onChange={(e) => setNewCase({ ...newCase, offence: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                />
-              </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Case Status</label>
-                  <select
-                    value={newCase.case_status}
-                    onChange={(e) => setNewCase({ ...newCase, case_status: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#D9E2E8] rounded-lg"
-                  >
-                    <option value="OPEN">Open</option>
-                    <option value="UNDER_REVIEW">Under Review</option>
-                    <option value="PENDING_HEARING">Pending Hearing</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Priority</label>
-                  <select
-                    value={newCase.priority}
-                    onChange={(e) => setNewCase({ ...newCase, priority: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#D9E2E8] rounded-lg"
-                  >
-                    <option value="LOW">Low</option>
-                    <option value="MEDIUM">Medium</option>
-                    <option value="HIGH">High</option>
-                    <option value="URGENT">Urgent</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Next Hearing Date</label>
-                  <input
-                    type="date"
-                    value={newCase.next_hearing_date}
-                    onChange={(e) => setNewCase({ ...newCase, next_hearing_date: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#D9E2E8]">
-                <button
-                  type="button"
-                  onClick={() => setShowCaseModal(false)}
-                  className="px-4 py-2 border border-[#D9E2E8] rounded-lg font-semibold text-gray-700 hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-semibold"
-                >
-                  Register Case File
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Modals & Confirmation Dialogs */}
+      <CaseFormModal
+        isOpen={caseModal.open}
+        isEdit={caseModal.isEdit}
+        formData={caseForm}
+        setFormData={setCaseForm}
+        inmatesList={inmatesLookup}
+        submitting={submittingCase}
+        onClose={() => setCaseModal({ open: false, isEdit: false, editId: null })}
+        onSubmit={handleSubmitCaseForm}
+      />
 
-      {/* MODAL 2: SCHEDULE COURT HEARING */}
-      {showHearingModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl">
-            <div className="flex justify-between items-center mb-4 pb-2 border-b border-[#D9E2E8]">
-              <h3 className="font-bold text-base text-[#12304A] flex items-center gap-2">
-                <Calendar size={18} className="text-[#1E5A7A]" /> Schedule Court Hearing
-              </h3>
-              <button onClick={() => setShowHearingModal(false)} className="text-gray-400 hover:text-gray-600">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleScheduleHearing} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Case ID *</label>
-                <input
-                  type="number"
-                  required
-                  placeholder="e.g. 1"
-                  value={newHearing.case_id}
-                  onChange={(e) => setNewHearing({ ...newHearing, case_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Hearing Date *</label>
-                  <input
-                    type="date"
-                    required
-                    value={newHearing.hearing_date}
-                    onChange={(e) => setNewHearing({ ...newHearing, hearing_date: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Hearing Time</label>
-                  <input
-                    type="time"
-                    value={newHearing.hearing_time}
-                    onChange={(e) => setNewHearing({ ...newHearing, hearing_time: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Court Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newHearing.court_name}
-                    onChange={(e) => setNewHearing({ ...newHearing, court_name: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Court Room</label>
-                  <input
-                    type="text"
-                    value={newHearing.court_room}
-                    onChange={(e) => setNewHearing({ ...newHearing, court_room: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Hearing Type</label>
-                  <select
-                    value={newHearing.hearing_type}
-                    onChange={(e) => setNewHearing({ ...newHearing, hearing_type: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#D9E2E8] rounded-lg"
-                  >
-                    <option value="TRIAL">Trial</option>
-                    <option value="BAIL_APPLICATION">Bail Application</option>
-                    <option value="APPEAL">Appeal Hearing</option>
-                    <option value="REMAND_EXTENSION">Remand Extension</option>
-                    <option value="SENTENCING">Sentencing</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Presiding Judge</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Hon. Justice K. M. Senanayake"
-                    value={newHearing.judge_name}
-                    onChange={(e) => setNewHearing({ ...newHearing, judge_name: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#D9E2E8]">
-                <button
-                  type="button"
-                  onClick={() => setShowHearingModal(false)}
-                  className="px-4 py-2 border border-[#D9E2E8] rounded-lg font-semibold text-gray-700 hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-semibold"
-                >
-                  Confirm Hearing
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <CaseDossierModal
+        caseData={selectedCase}
+        loading={loadingCaseDossier}
+        onClose={() => setSelectedCase(null)}
+        onEditCase={(c) => {
+          setSelectedCase(null);
+          openEditCaseModal(c);
+        }}
+        onScheduleHearing={(c) => {
+          setSelectedCase(null);
+          openScheduleHearingModal(c);
+        }}
+        onUploadDocument={(c) => {
+          setSelectedCase(null);
+          openUploadDocModal(c);
+        }}
+        onPreviewDocument={handlePreviewDocument}
+        onDownloadDocument={handleDownloadDocument}
+      />
 
-      {/* MODAL 3: LOG HEARING OUTCOME */}
-      {showOutcomeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl">
-            <div className="flex justify-between items-center mb-4 pb-2 border-b border-[#D9E2E8]">
-              <h3 className="font-bold text-base text-[#12304A] flex items-center gap-2">
-                <FileCheck size={18} className="text-[#1E5A7A]" /> Log Hearing Outcome
-              </h3>
-              <button onClick={() => setShowOutcomeModal(false)} className="text-gray-400 hover:text-gray-600">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleRecordOutcome} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Hearing Status</label>
-                <select
-                  value={outcomeData.hearing_status}
-                  onChange={(e) => setOutcomeData({ ...outcomeData, hearing_status: e.target.value })}
-                  className="w-full px-2.5 py-2 border border-[#D9E2E8] rounded-lg"
-                >
-                  <option value="COMPLETED">Completed</option>
-                  <option value="POSTPONED">Postponed</option>
-                  <option value="AWAITING_OUTCOME">Awaiting Outcome</option>
-                  <option value="CANCELLED">Cancelled</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Official Judicial Outcome *</label>
-                <textarea
-                  rows="3"
-                  required
-                  placeholder="Record summary of evidence, judicial orders, bail verdict, or adjournment directive..."
-                  value={outcomeData.outcome}
-                  onChange={(e) => setOutcomeData({ ...outcomeData, outcome: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Next Hearing Date (If Adjourned)</label>
-                <input
-                  type="date"
-                  value={outcomeData.next_hearing_date}
-                  onChange={(e) => setOutcomeData({ ...outcomeData, next_hearing_date: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#D9E2E8]">
-                <button
-                  type="button"
-                  onClick={() => setShowOutcomeModal(false)}
-                  className="px-4 py-2 border border-[#D9E2E8] rounded-lg font-semibold text-gray-700 hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-semibold"
-                >
-                  Save Proceeding
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <HearingFormModal
+        isOpen={hearingModal.open}
+        isEdit={hearingModal.isEdit}
+        formData={hearingForm}
+        setFormData={setHearingForm}
+        casesList={casesLookup}
+        submitting={submittingHearing}
+        onClose={() => setHearingModal({ open: false, isEdit: false, editId: null })}
+        onSubmit={handleSubmitHearingForm}
+      />
 
-      {/* MODAL 4: UPLOAD COURT DOCUMENT */}
-      {showDocModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl">
-            <div className="flex justify-between items-center mb-4 pb-2 border-b border-[#D9E2E8]">
-              <h3 className="font-bold text-base text-[#12304A] flex items-center gap-2">
-                <ScrollText size={18} className="text-[#1E5A7A]" /> Archive Court Document
-              </h3>
-              <button onClick={() => setShowDocModal(false)} className="text-gray-400 hover:text-gray-600">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleUploadDocument} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Inmate ID *</label>
-                  <input
-                    type="number"
-                    required
-                    placeholder="e.g. 1"
-                    value={newDoc.inmate_id}
-                    onChange={(e) => setNewDoc({ ...newDoc, inmate_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Case ID (Optional)</label>
-                  <input
-                    type="number"
-                    placeholder="e.g. 1"
-                    value={newDoc.case_id}
-                    onChange={(e) => setNewDoc({ ...newDoc, case_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Document Type *</label>
-                  <select
-                    value={newDoc.document_type}
-                    onChange={(e) => setNewDoc({ ...newDoc, document_type: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#D9E2E8] rounded-lg"
-                  >
-                    <option value="COURT_ORDER">Court Order</option>
-                    <option value="BAIL_ORDER">Bail Order</option>
-                    <option value="WARRANT">Fiscal / Committal Warrant</option>
-                    <option value="APPEAL">Appeal Petition</option>
-                    <option value="CHARGE_SHEET">Indictment / Charge Sheet</option>
-                    <option value="VERDICT">Judicial Verdict</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Verification Status</label>
-                  <select
-                    value={newDoc.verification_status}
-                    onChange={(e) => setNewDoc({ ...newDoc, verification_status: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#D9E2E8] rounded-lg"
-                  >
-                    <option value="VERIFIED">Verified / Certified</option>
-                    <option value="PENDING_REVIEW">Pending Legal Review</option>
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Document Title / Headline *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Production Warrant - HC/COL/891"
-                  value={newDoc.title}
-                  onChange={(e) => setNewDoc({ ...newDoc, title: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Remarks & Registry Notes</label>
-                <textarea
-                  rows="2"
-                  placeholder="Certified copy details, seal verifications..."
-                  value={newDoc.remarks}
-                  onChange={(e) => setNewDoc({ ...newDoc, remarks: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#D9E2E8]">
-                <button
-                  type="button"
-                  onClick={() => setShowDocModal(false)}
-                  className="px-4 py-2 border border-[#D9E2E8] rounded-lg font-semibold text-gray-700 hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-semibold"
-                >
-                  Archive Document
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <HearingDetailModal
+        hearing={selectedHearingDetail}
+        loading={loadingHearingDetail}
+        onClose={() => setSelectedHearingDetail(null)}
+        onEditHearing={(h) => {
+          setSelectedHearingDetail(null);
+          openEditHearingModal(h);
+        }}
+        onOpenCase={(caseId) => {
+          setSelectedHearingDetail(null);
+          handleOpenCaseDossier(caseId);
+        }}
+      />
 
-      {/* MODAL 5: ASSIGN LEGAL COUNSEL */}
-      {showRepModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl">
-            <div className="flex justify-between items-center mb-4 pb-2 border-b border-[#D9E2E8]">
-              <h3 className="font-bold text-base text-[#12304A] flex items-center gap-2">
-                <FileCheck size={18} className="text-[#1E5A7A]" /> Assign Legal Counsel & Aid
-              </h3>
-              <button onClick={() => setShowRepModal(false)} className="text-gray-400 hover:text-gray-600">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleAssignRepresentation} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Inmate ID *</label>
-                  <input
-                    type="number"
-                    required
-                    placeholder="e.g. 1"
-                    value={newRep.inmate_id}
-                    onChange={(e) => setNewRep({ ...newRep, inmate_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Case ID (Optional)</label>
-                  <input
-                    type="number"
-                    placeholder="e.g. 1"
-                    value={newRep.case_id}
-                    onChange={(e) => setNewRep({ ...newRep, case_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Representative Name *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Kumari Ratnayake, AAL"
-                    value={newRep.representative_name}
-                    onChange={(e) => setNewRep({ ...newRep, representative_name: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Representation Type</label>
-                  <select
-                    value={newRep.representation_type}
-                    onChange={(e) => setNewRep({ ...newRep, representation_type: e.target.value })}
-                    className="w-full px-2.5 py-2 border border-[#D9E2E8] rounded-lg"
-                  >
-                    <option value="STATE_LEGAL_AID">State Legal Aid Commission</option>
-                    <option value="PRIVATE_COUNSEL">Private Retained Counsel</option>
-                    <option value="PUBLIC_DEFENDER">Public Defender</option>
-                    <option value="DUTY_COUNSEL">Duty Counsel</option>
-                    <option value="PRO_BONO">Pro Bono Advocate</option>
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Firm / Organization</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Legal Aid Commission of Sri Lanka"
-                    value={newRep.firm_organization}
-                    onChange={(e) => setNewRep({ ...newRep, firm_organization: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Bar Registration #</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. SC/BAR/3421"
-                    value={newRep.bar_registration_number}
-                    onChange={(e) => setNewRep({ ...newRep, bar_registration_number: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Contact Phone</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 0714567890"
-                    value={newRep.contact_phone}
-                    onChange={(e) => setNewRep({ ...newRep, contact_phone: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Contact Email</label>
-                  <input
-                    type="email"
-                    placeholder="counsel@legalaid.gov.lk"
-                    value={newRep.contact_email}
-                    onChange={(e) => setNewRep({ ...newRep, contact_email: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Privileged Consultation Notes</label>
-                <textarea
-                  rows="2"
-                  placeholder="Confidential attorney-client notes..."
-                  value={newRep.consultation_notes}
-                  onChange={(e) => setNewRep({ ...newRep, consultation_notes: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#D9E2E8]">
-                <button
-                  type="button"
-                  onClick={() => setShowRepModal(false)}
-                  className="px-4 py-2 border border-[#D9E2E8] rounded-lg font-semibold text-gray-700 hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg font-semibold"
-                >
-                  Establish Representation
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <DocumentUploadModal
+        isOpen={docModalOpen}
+        formData={docForm}
+        setFormData={setDocForm}
+        selectedFile={selectedFile}
+        onFileChange={handleDocFileChange}
+        fileError={fileError}
+        inmatesList={inmatesLookup}
+        casesList={casesLookup}
+        submitting={submittingDoc}
+        onClose={() => setDocModalOpen(false)}
+        onSubmit={handleSubmitDocUpload}
+      />
 
-      {/* MODAL 6: CASE DOSSIER FULL VIEW */}
-      {selectedCase && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto text-xs">
-            <div className="flex justify-between items-center mb-4 pb-2 border-b border-[#D9E2E8]">
-              <div>
-                <span className="font-mono text-sm font-bold text-[#1E5A7A]">{selectedCase.case_number}</span>
-                <h3 className="text-base font-bold text-[#12304A]">{selectedCase.offence}</h3>
-              </div>
-              <button onClick={() => setSelectedCase(null)} className="text-gray-400 hover:text-gray-600">
-                <X size={18} />
-              </button>
-            </div>
+      <DocumentPreviewModal
+        doc={previewDoc}
+        previewState={previewState}
+        onClose={() => setPreviewDoc(null)}
+        onDownload={handleDownloadDocument}
+        onRequestVerify={handleRequestVerifyDoc}
+      />
 
-            <div className="grid grid-cols-2 gap-4 bg-[#FAFCFD] p-3 rounded-xl border border-[#D9E2E8] mb-4">
-              <div>
-                <span className="text-[#667085] block">Inmate Client:</span>
-                <strong className="text-[#12304A] text-sm">{selectedCase.inmate_name}</strong>
-                <span className="font-mono text-[10px] text-[#667085] block">Inmate #{selectedCase.inmate_number} · NIC: {selectedCase.NIC || 'On Record'}</span>
-              </div>
-              <div>
-                <span className="text-[#667085] block">Court Jurisdiction:</span>
-                <strong className="text-[#12304A]">{selectedCase.court_name}</strong>
-                <span className="text-[10px] text-[#667085] block">{selectedCase.court_location}</span>
-              </div>
-              <div>
-                <span className="text-[#667085] block">Legal Status / Priority:</span>
-                <span className="font-semibold text-[#12304A]">{selectedCase.legal_status}</span> · <span className="font-bold text-red-700">{selectedCase.priority}</span>
-              </div>
-              <div>
-                <span className="text-[#667085] block">Prosecuting Authority:</span>
-                <span className="text-[#12304A]">{selectedCase.prosecuting_agency || 'State Police'}</span>
-              </div>
-            </div>
+      <InmateDossierModal
+        dossier={inmateDossier}
+        loading={loadingInmateDossier}
+        onClose={() => setInmateDossier(null)}
+        onOpenCase={handleOpenCaseDossier}
+        onPreviewDocument={handlePreviewDocument}
+        onDownloadDocument={handleDownloadDocument}
+      />
 
-            {selectedCase.case_description && (
-              <div className="mb-4">
-                <h4 className="font-bold text-[#12304A] mb-1">Case Particulars:</h4>
-                <p className="text-[#64748B] bg-white p-2.5 rounded-lg border border-[#E2E8F0]">{selectedCase.case_description}</p>
-              </div>
-            )}
-
-            {/* Hearings on Case */}
-            <div className="mb-4">
-              <h4 className="font-bold text-[#12304A] mb-2 flex items-center gap-1.5">
-                <Calendar size={14} className="text-[#1E5A7A]" /> Hearing History & Upcoming Dates ({selectedCase.hearings?.length || 0}):
-              </h4>
-              <div className="divide-y divide-[#F4F7F9] border border-[#D9E2E8] rounded-xl overflow-hidden">
-                {selectedCase.hearings?.map((h) => (
-                  <div key={h.hearing_id} className="p-2.5 bg-[#FAFCFD] flex justify-between items-center text-[11px]">
-                    <div>
-                      <span className="font-mono font-bold text-[#12304A]">{new Date(h.hearing_date).toLocaleDateString()} at {h.hearing_time}</span>
-                      <span className="text-[#667085] ml-2">({h.hearing_type})</span>
-                      {h.outcome && <p className="text-[#64748B] mt-0.5">Outcome: {h.outcome}</p>}
-                    </div>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-blue-700">{h.hearing_status}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-3 border-t border-[#D9E2E8]">
-              <button
-                onClick={() => setSelectedCase(null)}
-                className="px-4 py-2 bg-[#12304A] text-white rounded-lg font-semibold text-xs"
-              >
-                Close Dossier
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        isOpen={confirmState.isOpen}
+        title={confirmState.title}
+        message={confirmState.message}
+        confirmText={confirmState.confirmText}
+        variant={confirmState.variant}
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState((prev) => ({ ...prev, isOpen: false }))}
+      />
     </DashboardLayout>
+  );
+}
+
+function PaginationFooter({ pagination, onPageChange }) {
+  return (
+    <div className="px-4 py-3 border-t border-[#D9E2EC] flex items-center justify-between text-xs bg-[#F4F7F9]/50">
+      <span className="text-[#667085]">
+        Page <strong className="text-[#12304A]">{pagination.page}</strong> of{' '}
+        <strong className="text-[#12304A]">{pagination.totalPages}</strong> ({pagination.total} records)
+      </span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={pagination.page <= 1}
+          onClick={() => onPageChange(pagination.page - 1)}
+          className="px-3 py-1 border border-[#D9E2EC] rounded-lg bg-white text-[#12304A] font-medium disabled:opacity-40 hover:bg-[#F4F7F9]"
+        >
+          Previous
+        </button>
+        <button
+          type="button"
+          disabled={pagination.page >= pagination.totalPages}
+          onClick={() => onPageChange(pagination.page + 1)}
+          className="px-3 py-1 border border-[#D9E2EC] rounded-lg bg-white text-[#12304A] font-medium disabled:opacity-40 hover:bg-[#F4F7F9]"
+        >
+          Next
+        </button>
+      </div>
+    </div>
   );
 }

@@ -8,7 +8,7 @@
   --color-card: #FFFFFF;
   --color-text: #1F2933;
   --color-muted: #667085;
-  --color-border: #D9E2E8;
+  --color-border: #D9E2EC;
   --color-danger: #C0392B;
   --color-success: #2E7D5B;
 }
@@ -34,5 +34,100 @@
 
   input:focus, select:focus, textarea:focus {
     outline: none;
+  }
+}
+
+/* Clean print styles for Administrative & Institutional Reports */
+@media print {
+  @page {
+    size: auto;
+    margin: 12mm;
+  }
+
+  body.jms-printing-report aside,
+  body.jms-printing-report header,
+  body.jms-printing-report .no-print {
+    display: none !important;
+  }
+
+  body.jms-printing-report {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  body.jms-printing-report main,
+  body.jms-printing-report .lg\:pl-64 {
+    padding-left: 0 !important;
+    margin: 0 !important;
+  }
+
+  body.jms-printing-report #jms-report-preview-modal {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  body.jms-printing-report #jms-printable-report {
+    max-width: 100% !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+  }
+
+  body.jms-printing-report #jms-printable-report table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 9pt !important;
+  }
+
+  body.jms-printing-report #jms-printable-report thead {
+    display: table-header-group !important;
+  }
+
+  body.jms-printing-report #jms-printable-report tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  body.jms-printing-report .print-only-full-table {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  /* Clean print styles for Official Visitor Pass */
+  body.jms-printing-pass {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  body.jms-printing-pass #root {
+    display: none !important;
+  }
+
+  body.jms-printing-pass #jms-visitor-pass-modal {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+    overflow: visible !important;
+  }
+
+  body.jms-printing-pass #jms-printable-visitor-pass {
+    max-width: 100% !important;
+    width: 100% !important;
+    box-shadow: none !important;
+    border: 1.5px solid #12304A !important;
+    border-radius: 6px !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  body.jms-printing-pass .pass-no-print {
+    display: none !important;
   }
 }

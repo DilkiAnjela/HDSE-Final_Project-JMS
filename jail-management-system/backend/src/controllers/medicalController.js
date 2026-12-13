@@ -2,21 +2,30 @@
 
 const medicalService = require('../services/medicalService');
 const pool = require('../config/database');
+const AppError = require('../utils/AppError');
 
-// Helper to get staffId and prisonId from session user
+// Resolve authoritative staffId and prisonId strictly from authenticated account -> staff record
 async function getStaffContext(req) {
   const user = req.session?.authenticatedUser || req.user || {};
+  const userId = user.userId || user.user_id || null;
   const staffId = user.staffId || user.staff_id;
   if (!staffId) {
-    throw new Error('User has no associated staff profile.');
+    throw AppError.forbidden('User has no associated staff profile.');
   }
 
-  let prisonId = user.prisonId || user.prison_id;
+  const [rows] = await pool.query('SELECT prison_id FROM staff WHERE staff_id = ?', [staffId]);
+  const prisonId = rows.length ? rows[0].prison_id : null;
   if (!prisonId) {
-    const [rows] = await pool.query('SELECT prison_id FROM staff WHERE staff_id = ?', [staffId]);
-    prisonId = rows.length ? rows[0].prison_id : 1;
+    throw AppError.forbidden('Medical officer is not assigned to an active prison facility.');
   }
-  return { staffId, prisonId };
+
+  return {
+    userId,
+    staffId,
+    prisonId,
+    ipAddress: req.ip || null,
+    userAgent: req.get('user-agent') || null
+  };
 }
 
 exports.getOverview = async (req, res, next) => {
@@ -53,7 +62,8 @@ exports.getInmates = async (req, res, next) => {
   try {
     const { prisonId } = await getStaffContext(req);
     const search = req.query.search || '';
-    const inmates = await medicalService.getInmatesList(prisonId, search);
+    const limit = req.query.limit || 200;
+    const inmates = await medicalService.getInmatesList(prisonId, search, limit);
     return res.json({ success: true, data: inmates });
   } catch (err) {
     next(err);
@@ -64,11 +74,13 @@ exports.getInmates = async (req, res, next) => {
 exports.listMedicalRecords = async (req, res, next) => {
   try {
     const { prisonId } = await getStaffContext(req);
-    const { search, status, page, limit } = req.query;
+    const { search, status, bloodGroup, attentionOnly, page, limit } = req.query;
     const result = await medicalService.listMedicalRecords({
       prisonId,
       search,
       status,
+      bloodGroup,
+      attentionOnly,
       page,
       limit
     });
@@ -90,11 +102,16 @@ exports.getMedicalRecord = async (req, res, next) => {
 
 exports.createMedicalRecord = async (req, res, next) => {
   try {
-    const { staffId, prisonId } = await getStaffContext(req);
+    const { userId, staffId, prisonId, ipAddress, userAgent } = await getStaffContext(req);
     if (!req.body.inmate_id) {
       return res.status(400).json({ success: false, message: 'Inmate ID is required.' });
     }
-    const record = await medicalService.createMedicalRecord(req.body, staffId, prisonId);
+    const record = await medicalService.createMedicalRecord(
+      req.body,
+      staffId,
+      prisonId,
+      { userId, ipAddress, userAgent }
+    );
     return res.status(201).json({ success: true, message: 'Medical record created successfully.', data: record });
   } catch (err) {
     next(err);
@@ -103,9 +120,42 @@ exports.createMedicalRecord = async (req, res, next) => {
 
 exports.updateMedicalRecord = async (req, res, next) => {
   try {
-    const { staffId, prisonId } = await getStaffContext(req);
-    const record = await medicalService.updateMedicalRecord(req.params.id, req.body, staffId, prisonId);
+    const { userId, staffId, prisonId, ipAddress, userAgent } = await getStaffContext(req);
+    const record = await medicalService.updateMedicalRecord(
+      req.params.id,
+      req.body,
+      staffId,
+      prisonId,
+      { userId, ipAddress, userAgent }
+    );
     return res.json({ success: true, message: 'Medical record updated successfully.', data: record });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.updateMedicalRecordStatus = async (req, res, next) => {
+  try {
+    const { userId, staffId, prisonId, ipAddress, userAgent } = await getStaffContext(req);
+    const { status, reason } = req.body || {};
+    if (!status) {
+      return res.status(400).json({ success: false, message: 'Target record status is required.' });
+    }
+    const record = await medicalService.updateMedicalRecordStatus(
+      req.params.id,
+      status,
+      reason,
+      staffId,
+      prisonId,
+      { userId, ipAddress, userAgent }
+    );
+    return res.json({
+      success: true,
+      message: status === 'ARCHIVED'
+        ? 'Medical record archived safely while preserving clinical history.'
+        : `Medical record status updated to ${status}.`,
+      data: record
+    });
   } catch (err) {
     next(err);
   }

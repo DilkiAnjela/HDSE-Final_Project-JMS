@@ -18,6 +18,7 @@ export default function UserAccounts() {
   const location = useLocation();
 
   const [accounts, setAccounts] = useState([]);
+  const [lockedAccounts, setLockedAccounts] = useState([]);
   const [eligibleStaff, setEligibleStaff] = useState([]);
   const [eligibleSearch, setEligibleSearch] = useState('');
   const [prisons, setPrisons] = useState([]);
@@ -113,23 +114,18 @@ export default function UserAccounts() {
     }
   }, [search, role, status, prisonFilter]);
 
-  useEffect(() => {
-    fetchAccounts(1);
-  }, [fetchAccounts]);
-
-  useEffect(() => {
-    if (activeView === 'eligible' || showCreateModal) {
-      loadEligibleStaff();
+  const loadLockedAccounts = useCallback(async () => {
+    try {
+      const res = await userAccountApi.getAll({ status: 'LOCKED', limit: 100 });
+      if (res.data?.success) {
+        setLockedAccounts(res.data.data || []);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to load locked accounts');
     }
-  }, [activeView, showCreateModal, loadEligibleStaff]);
+  }, []);
 
-  useEffect(() => {
-    if (location.state?.manageUserId) {
-      handleViewAccount(location.state.manageUserId);
-    }
-  }, [location.state?.manageUserId]);
-
-  const handleViewAccount = async (userId) => {
+  const handleViewAccount = useCallback(async (userId) => {
     try {
       const res = await userAccountApi.getById(userId);
       if (res.data?.success) {
@@ -138,7 +134,40 @@ export default function UserAccounts() {
     } catch (err) {
       setError(err.message || 'Failed to load account details');
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    Promise.resolve().then(() => {
+      if (mounted) fetchAccounts(1);
+    });
+    return () => { mounted = false; };
+  }, [fetchAccounts]);
+
+  useEffect(() => {
+    let mounted = true;
+    Promise.resolve().then(() => {
+      if (!mounted) return;
+      if (activeView === 'eligible' || showCreateModal) {
+        loadEligibleStaff();
+      }
+      if (activeView === 'locked') {
+        loadLockedAccounts();
+      }
+    });
+    return () => { mounted = false; };
+  }, [activeView, showCreateModal, loadEligibleStaff, loadLockedAccounts]);
+
+  useEffect(() => {
+    let mounted = true;
+    const manageUserId = location.state?.manageUserId;
+    if (manageUserId) {
+      Promise.resolve().then(() => {
+        if (mounted) handleViewAccount(manageUserId);
+      });
+    }
+    return () => { mounted = false; };
+  }, [location.state?.manageUserId, handleViewAccount]);
 
   const handleOpenCreateModal = (preselectedStaffId = '') => {
     loadEligibleStaff();
@@ -162,8 +191,9 @@ export default function UserAccounts() {
         role: newAccountData.role
       });
       if (res.data.success) {
+        const createdUserId = res.data.data?.userId ? ` (${res.data.data.userId})` : '';
         setSuccess(
-          `System account created for "${newAccountData.username.trim()}" with role ${ROLE_LABELS[newAccountData.role] || newAccountData.role}. Activation invitation queued.`
+          `System account${createdUserId} created for "${newAccountData.username.trim()}" with role ${ROLE_LABELS[newAccountData.role] || newAccountData.role}. Activation invitation queued.`
         );
         setShowCreateModal(false);
         setNewAccountData({ staffId: '', username: '', role: 'PRISON_OFFICER' });
@@ -278,17 +308,32 @@ export default function UserAccounts() {
     });
   };
 
-  const handleUnlockAccount = async (user) => {
-    try {
-      const res = await userAccountApi.updateStatus(user.user_id, { unlock: true });
-      setSuccess(`Account '${user.username}' unlocked successfully.`);
-      if (viewAccount?.user_id === user.user_id && res.data?.data) {
-        setViewAccount(res.data.data);
+  const handleUnlockAccount = (user) => {
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Unlock Locked User Account',
+      message: `Account '${user.username}' (${user.full_name}) was temporarily locked due to ${user.failed_login_attempts || 5} failed login attempt(s)${user.locked_until ? ` until ${new Date(user.locked_until).toLocaleString()}` : ''}. Unlocking resets failed login attempts to 0 and clears the temporary lockout while preserving the account's role, password, 2FA enrollment, and staff link. Confirm unlock?`,
+      variant: 'warning',
+      onConfirm: async () => {
+        setConfirmDialog((p) => ({ ...p, isOpen: false }));
+        setError('');
+        setSuccess('');
+        try {
+          const res = await userAccountApi.unlockAccount(
+            user.user_id,
+            'Manual administrative unlock following multiple failed login attempts'
+          );
+          setSuccess(`Account '${user.username}' unlocked successfully. Failed login counter reset to 0.`);
+          if (viewAccount?.user_id === user.user_id && res.data?.data) {
+            setViewAccount(res.data.data);
+          }
+          fetchAccounts(pagination.page);
+          loadLockedAccounts();
+        } catch (err) {
+          setError(err.message || 'Failed to unlock account');
+        }
       }
-      fetchAccounts(pagination.page);
-    } catch (err) {
-      setError(err.message || 'Failed to unlock account');
-    }
+    });
   };
 
   const handleResendActivation = (user) => {
@@ -405,11 +450,11 @@ export default function UserAccounts() {
       )}
 
       {/* View Switcher */}
-      <div className="border-b border-[#D9E2EC] mb-6 flex items-center gap-6">
+      <div className="border-b border-[#D9E2EC] mb-6 flex items-center gap-6 overflow-x-auto">
         <button
           type="button"
           onClick={() => setActiveView('accounts')}
-          className={`inline-flex items-center gap-2 py-2.5 border-b-2 text-sm font-semibold transition-colors ${
+          className={`inline-flex items-center gap-2 py-2.5 border-b-2 text-sm font-semibold whitespace-nowrap transition-colors ${
             activeView === 'accounts'
               ? 'border-[#12304A] text-[#12304A]'
               : 'border-transparent text-[#667085] hover:text-[#12304A]'
@@ -419,8 +464,20 @@ export default function UserAccounts() {
         </button>
         <button
           type="button"
+          onClick={() => setActiveView('locked')}
+          className={`inline-flex items-center gap-2 py-2.5 border-b-2 text-sm font-semibold whitespace-nowrap transition-colors ${
+            activeView === 'locked'
+              ? 'border-[#12304A] text-[#12304A]'
+              : 'border-transparent text-[#667085] hover:text-[#12304A]'
+          }`}
+        >
+          <Lock size={16} className={summary.lockedAccounts > 0 ? 'text-red-600' : ''} />
+          Locked Accounts ({summary.lockedAccounts})
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveView('eligible')}
-          className={`inline-flex items-center gap-2 py-2.5 border-b-2 text-sm font-semibold transition-colors ${
+          className={`inline-flex items-center gap-2 py-2.5 border-b-2 text-sm font-semibold whitespace-nowrap transition-colors ${
             activeView === 'eligible'
               ? 'border-[#12304A] text-[#12304A]'
               : 'border-transparent text-[#667085] hover:text-[#12304A]'
@@ -527,7 +584,7 @@ export default function UserAccounts() {
                   </thead>
                   <tbody className="divide-y divide-[#F4F7F9] text-sm text-[#1F2933]">
                     {accounts.map((acc) => {
-                      const isLocked = acc.locked_until && new Date(acc.locked_until) > new Date();
+                      const isLocked = Boolean(acc.is_locked ?? (acc.locked_until && new Date(acc.locked_until) > new Date()));
                       const isStopped = ['DISABLED', 'SUSPENDED'].includes(acc.account_status);
                       return (
                         <tr key={acc.user_id} className="hover:bg-[#F9FBFC] transition-colors">
@@ -721,6 +778,87 @@ export default function UserAccounts() {
             )}
           </div>
         </>
+      ) : activeView === 'locked' ? (
+        /* Locked Accounts Recovery View (Section 3) */
+        <div className="space-y-4">
+          <div className="bg-white rounded-xl border border-[#D9E2EC] p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-[#12304A]">Accounts Temporarily Locked by Failed Login Attempts</h2>
+              <p className="text-xs text-[#667085] mt-0.5">
+                Unlocking resets failed login attempts and clears lockout timestamps without altering passwords, roles, or 2FA secrets.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={loadLockedAccounts}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D9E2EC] text-xs font-semibold text-[#12304A] hover:bg-gray-50 self-start sm:self-auto"
+            >
+              <RefreshCw size={14} /> Refresh Locked List
+            </button>
+          </div>
+
+          <div className="bg-white rounded-xl border border-[#D9E2EC] shadow-sm overflow-hidden">
+            {lockedAccounts.length === 0 ? (
+              <div className="py-12 text-center text-sm text-[#667085]">
+                <ShieldCheck size={34} className="mx-auto mb-2 text-emerald-600" />
+                No user accounts are currently locked due to failed login attempts.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="bg-[#FAFCFD] border-b border-[#D9E2EC] text-xs font-semibold text-[#667085] uppercase tracking-wider">
+                      <th className="px-4 py-3">Username</th>
+                      <th className="px-4 py-3">Staff Name &amp; Number</th>
+                      <th className="px-4 py-3">System Role</th>
+                      <th className="px-4 py-3">Relevant Prison</th>
+                      <th className="px-4 py-3 text-center">Failed Attempts</th>
+                      <th className="px-4 py-3">Lockout Time</th>
+                      <th className="px-4 py-3">Account Status</th>
+                      <th className="px-4 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F4F7F9]">
+                    {lockedAccounts.map((acc) => (
+                      <tr key={acc.user_id} className="hover:bg-[#F9FBFC]">
+                        <td className="px-4 py-3 font-mono font-bold text-[#12304A]">
+                          {acc.username}
+                          <div className="text-[11px] font-normal text-[#667085]">{acc.user_id}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-[#12304A]">{acc.full_name}</div>
+                          <div className="text-xs font-mono text-[#1E5A7A]">{acc.staff_number}</div>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-medium text-[#12304A]">
+                          {ROLE_LABELS[acc.role] || acc.role}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-[#12304A]">{acc.prison_name || 'Unassigned'}</td>
+                        <td className="px-4 py-3 text-center">
+                          <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-red-50 text-red-700 border border-red-200">
+                            {acc.failed_login_attempts}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-[#667085]">
+                          {acc.locked_until ? new Date(acc.locked_until).toLocaleString() : '—'}
+                        </td>
+                        <td className="px-4 py-3"><StatusBadge status={acc.account_status} /></td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleUnlockAccount(acc)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#12304A] text-white hover:bg-[#1E5A7A] text-xs font-semibold transition-colors"
+                          >
+                            <Unlock size={13} /> Unlock Account
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         /* Eligible Active Staff Without Login Accounts */
         <div className="space-y-4">
@@ -836,6 +974,15 @@ export default function UserAccounts() {
 
             {/* Administrative Actions */}
             <div className="pt-3 border-t border-[#E2E8F0] flex flex-wrap items-center justify-end gap-2 text-xs">
+              {viewAccount.locked_until && new Date(viewAccount.locked_until) > new Date() && (
+                <button
+                  type="button"
+                  onClick={() => handleUnlockAccount(viewAccount)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 text-white hover:bg-amber-600 font-semibold"
+                >
+                  <Unlock size={13} /> Unlock Account
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => { setRoleModalUser(viewAccount); setSelectedRole(viewAccount.role); }}

@@ -3,37 +3,63 @@ import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import LoadingSpinner from '../components/common/LoadingSpinner';
+import VisitManagementPanel from '../components/officer/VisitManagementPanel';
+import TransferManagementPanel from '../components/officer/TransferManagementPanel';
 import { officerApi } from '../api/officerApi';
 import {
   Users, Shield, AlertTriangle, UserCheck, Calendar,
   Building2, ArrowRightLeft, Clock, Search, Plus,
   CheckCircle2, RefreshCw, AlertCircle, FileText,
-  MapPin, Phone, Lock, Eye, Check, X, ShieldAlert,
-  Award, BarChart3, Bell, UserPlus, ClipboardCheck,
-  Printer, Download, Filter, ChevronLeft, ChevronRight,
-  User as UserIcon, Send, CheckSquare, Camera, Upload, Trash2, Pencil
+  X, ShieldAlert,
+  Award, BarChart3, UserPlus,
+  Printer, ChevronLeft, ChevronRight,
+  Camera, Upload, Trash2, Pencil
 } from 'lucide-react';
+
+const CLASSIFICATION_LABELS = {
+  CIVIL_PRISONER: 'Civil Prisoner',
+  REMAND: 'Prisoner Awaiting Trial / Remand Prisoner',
+  AWAITING_TRIAL_REMAND: 'Prisoner Awaiting Trial / Remand Prisoner',
+  UNDER_EIGHTEEN: 'Prisoner Under Eighteen Years of Age',
+  PREVIOUSLY_CONVICTED: 'Previously Convicted Prisoner',
+  NOT_PREVIOUSLY_CONVICTED: 'Prisoner Not Previously Convicted',
+  CLASSIFIED_BY_SENTENCE_PERIOD: 'Classification According to Period of Sentence',
+  // Legacy stored codes
+  CONVICTED: 'Convicted / Sentenced',
+  APPEAL: 'Appeal Pending'
+};
+
+function formatClassificationLabel(value) {
+  if (!value) return 'Prisoner Awaiting Trial / Remand Prisoner';
+  return CLASSIFICATION_LABELS[value] || value;
+}
+
+function isSentencedClassification(value) {
+  return ['CONVICTED', 'PREVIOUSLY_CONVICTED', 'NOT_PREVIOUSLY_CONVICTED', 'CLASSIFIED_BY_SENTENCE_PERIOD'].includes(value);
+}
+
+const TRANSFER_HISTORY_STATUS_STYLES = {
+  PENDING: 'bg-amber-50 text-amber-800 border-amber-200',
+  APPROVED: 'bg-sky-50 text-[#1E5A7A] border-sky-200',
+  REJECTED: 'bg-rose-50 text-rose-700 border-rose-200',
+  SCHEDULED: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  IN_TRANSIT: 'bg-purple-50 text-purple-700 border-purple-200',
+  COMPLETED: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  CANCELLED: 'bg-slate-100 text-slate-600 border-slate-300'
+};
 
 export default function OfficerDashboard() {
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTabFromUrl = searchParams.get('tab') || 'overview';
-  const tabFromUrl = rawTabFromUrl === 'prison' ? 'overview' : rawTabFromUrl;
-  const [activeTab, setActiveTab] = useState(tabFromUrl);
+  const activeTab = rawTabFromUrl === 'prison' ? 'overview' : rawTabFromUrl;
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // Sync tab with URL
-  useEffect(() => {
-    const raw = searchParams.get('tab') || 'overview';
-    setActiveTab(raw === 'prison' ? 'overview' : raw);
-  }, [searchParams]);
-
   const switchTab = (tabKey) => {
-    setActiveTab(tabKey);
     setSearchParams(tabKey === 'overview' ? {} : { tab: tabKey });
   };
 
@@ -75,7 +101,7 @@ export default function OfficerDashboard() {
   const [prisonerBlock, setPrisonerBlock] = useState('');
   const [prisonerPagination, setPrisonerPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
   const [selectedPrisonerDossier, setSelectedPrisonerDossier] = useState(null);
-  const [loadingDossier, setLoadingDossier] = useState(false);
+  const [selectedDossierTransfer, setSelectedDossierTransfer] = useState(null);
 
   // Cells State
   const [cells, setCells] = useState([]);
@@ -83,11 +109,9 @@ export default function OfficerDashboard() {
   // Incidents State
   const [incidents, setIncidents] = useState([]);
 
-  // Transfers State
-  const [transfers, setTransfers] = useState([]);
-
-  // Visitors State
-  const [visitors, setVisitors] = useState([]);
+  // Visit & Transfer Management Coordination State
+  const [openBookVisitSignal, setOpenBookVisitSignal] = useState(0);
+  const [openCreateTransferSignal, setOpenCreateTransferSignal] = useState(0);
 
   // Rehabilitation State
   const [rehabData, setRehabData] = useState({ programs: [], enrollments: [] });
@@ -108,7 +132,7 @@ export default function OfficerDashboard() {
     prison_id: defaultPrisonId,
     admission_date: new Date().toISOString().split('T')[0],
     admission_time: new Date().toTimeString().slice(0, 8),
-    admission_type: 'Court Committal',
+    admission_type: 'Remand Prisoner',
     legal_status: 'REMAND',
     committing_authority: '',
     court_name: '',
@@ -149,30 +173,6 @@ export default function OfficerDashboard() {
     action_taken: 'Separated immediately; warning issued.'
   });
   const [submittingIncident, setSubmittingIncident] = useState(false);
-
-  const [showVisitorModal, setShowVisitorModal] = useState(false);
-  const [newVisitor, setNewVisitor] = useState({
-    visitor_name: '',
-    id_type: 'NIC',
-    id_number: '',
-    phone: '',
-    inmate_id: '',
-    relationship: 'Family',
-    visit_type: 'Family Visit',
-    visit_date: new Date().toISOString().split('T')[0],
-    visit_time: '11:00:00'
-  });
-  const [submittingVisitor, setSubmittingVisitor] = useState(false);
-
-  const [showTransferModal, setShowTransferModal] = useState(false);
-  const [newTransfer, setNewTransfer] = useState({
-    inmate_id: '',
-    to_prison_id: 'PRN002',
-    transfer_reason: 'Court Appearance Production',
-    priority: 'HIGH',
-    remarks: 'Escort required with armed personnel'
-  });
-  const [submittingTransfer, setSubmittingTransfer] = useState(false);
 
   const createInitialCellForm = (defaultPrisonId = '') => ({
     prison_id: defaultPrisonId,
@@ -241,18 +241,6 @@ export default function OfficerDashboard() {
       } else if (tab === 'incidents') {
         const res = await officerApi.getIncidents();
         if (res.data?.success) setIncidents(res.data.data || []);
-      } else if (tab === 'transfers') {
-        const res = await officerApi.getTransfers();
-        if (res.data?.success) setTransfers(res.data.data || []);
-      } else if (tab === 'visitors') {
-        const res = await officerApi.getVisitors();
-        if (res.data?.success) setVisitors(res.data.data || []);
-      } else if (tab === 'tasks') {
-        const res = await officerApi.getTasks();
-        if (res.data?.success) setTasks(res.data.data || []);
-      } else if (tab === 'notifications') {
-        const res = await officerApi.getNotifications();
-        if (res.data?.success) setNotifications(res.data.data || []);
       } else if (tab === 'rehabilitation') {
         const res = await officerApi.getRehabilitation();
         if (res.data?.success) setRehabData(res.data.data || { programs: [], enrollments: [] });
@@ -267,17 +255,24 @@ export default function OfficerDashboard() {
 
   useEffect(() => {
     let mounted = true;
-    setLoading(true);
-    fetchDashboardData().finally(() => {
-      if (mounted) setLoading(false);
+    Promise.resolve().then(() => {
+      if (!mounted) return;
+      setLoading(true);
+      fetchDashboardData().finally(() => {
+        if (mounted) setLoading(false);
+      });
     });
     return () => { mounted = false; };
   }, [fetchDashboardData]);
 
   useEffect(() => {
+    let mounted = true;
     if (activeTab !== 'overview') {
-      fetchTabData(activeTab);
+      Promise.resolve().then(() => {
+        if (mounted) fetchTabData(activeTab);
+      });
     }
+    return () => { mounted = false; };
   }, [activeTab, fetchTabData]);
 
   const handleRefresh = async () => {
@@ -290,8 +285,8 @@ export default function OfficerDashboard() {
 
   // Prisoner Dossier Modal Loader
   const handleOpenDossier = async (inmateId) => {
-    setLoadingDossier(true);
     setDossierPhotoFailed(false);
+    setSelectedDossierTransfer(null);
     try {
       const res = await officerApi.getPrisonerById(inmateId);
       if (res.data?.success) {
@@ -299,8 +294,6 @@ export default function OfficerDashboard() {
       }
     } catch (err) {
       setError('Failed to retrieve prisoner dossier: ' + err.message);
-    } finally {
-      setLoadingDossier(false);
     }
   };
 
@@ -389,8 +382,13 @@ export default function OfficerDashboard() {
       const res = await officerApi.registerPrisoner(formData);
       if (res.data?.success) {
         const resData = res.data.data || {};
+        const idSummary = [
+          resData.inmateId ? `Inmate ID: ${resData.inmateId}` : null,
+          resData.admissionId ? `Admission ID: ${resData.admissionId}` : null,
+          resData.assignmentId ? `Assignment ID: ${resData.assignmentId}` : null
+        ].filter(Boolean).join(' · ');
         setSuccess(
-          `Prisoner admitted successfully. Inmate Number: ${resData.inmateNumber || 'Generated'} · Admission Ref: ${resData.admissionNumber || 'Recorded'}`
+          `Prisoner admitted successfully. Inmate Number: ${resData.inmateNumber || 'Generated'} · Admission Ref: ${resData.admissionNumber || 'Recorded'}${idSummary ? ` (${idSummary})` : ''}`
         );
         setAdmissionForm(createInitialAdmissionForm(overview.institution?.prison_id || ''));
         handleCloseAdmissionModal();
@@ -416,7 +414,8 @@ export default function OfficerDashboard() {
     try {
       const res = await officerApi.createIncident(newIncident);
       if (res.data?.success) {
-        setSuccess('Security incident logged and escalated to warden log.');
+        const incidentCode = res.data.data?.incidentId ? ` (${res.data.data.incidentId})` : '';
+        setSuccess(`Security incident${incidentCode} logged and escalated to warden log.`);
         setShowIncidentModal(false);
         fetchDashboardData();
         if (activeTab === 'incidents') fetchTabData('incidents');
@@ -425,46 +424,6 @@ export default function OfficerDashboard() {
       setError('Failed to log incident: ' + err.message);
     } finally {
       setSubmittingIncident(false);
-    }
-  };
-
-  // Submit Visitor
-  const handleSubmitVisitor = async (e) => {
-    e.preventDefault();
-    setSubmittingVisitor(true);
-    setError('');
-    try {
-      const res = await officerApi.registerVisitor(newVisitor);
-      if (res.data?.success) {
-        setSuccess('Visitor pass issued and scheduled visit recorded.');
-        setShowVisitorModal(false);
-        fetchDashboardData();
-        if (activeTab === 'visitors') fetchTabData('visitors');
-      }
-    } catch (err) {
-      setError('Failed to register visitor: ' + err.message);
-    } finally {
-      setSubmittingVisitor(false);
-    }
-  };
-
-  // Submit Transfer
-  const handleSubmitTransfer = async (e) => {
-    e.preventDefault();
-    setSubmittingTransfer(true);
-    setError('');
-    try {
-      const res = await officerApi.requestTransfer(newTransfer);
-      if (res.data?.success) {
-        setSuccess('Inter-prison transfer request logged for superintendent review.');
-        setShowTransferModal(false);
-        fetchDashboardData();
-        if (activeTab === 'transfers') fetchTabData('transfers');
-      }
-    } catch (err) {
-      setError('Failed to submit transfer request: ' + err.message);
-    } finally {
-      setSubmittingTransfer(false);
     }
   };
 
@@ -776,7 +735,7 @@ export default function OfficerDashboard() {
 
         {/* Card 6: Today's Visitors */}
         <div 
-          onClick={() => switchTab('visitors')}
+          onClick={() => switchTab('visits')}
           className="bg-white rounded-xl border border-[#D9E2E8] p-4 shadow-sm hover:border-[#6FB8C8] cursor-pointer transition-all hover:shadow"
         >
           <div className="flex items-center justify-between">
@@ -861,13 +820,16 @@ export default function OfficerDashboard() {
           </button>
 
           <button
-            onClick={() => setShowVisitorModal(true)}
+            onClick={() => {
+              switchTab('visits');
+              setOpenBookVisitSignal((s) => s + 1);
+            }}
             className="flex flex-col items-center justify-center p-3 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:bg-[#F4F7F9] hover:border-[#6FB8C8] text-[#12304A] transition-all text-center group"
           >
-            <div className="w-9 h-9 rounded-lg bg-purple-50 text-purple-700 group-hover:bg-purple-600 group-hover:text-white flex items-center justify-center mb-1.5 transition-colors">
-              <UserCheck size={18} />
+            <div className="w-9 h-9 rounded-lg bg-sky-50 text-[#1E5A7A] group-hover:bg-[#1E5A7A] group-hover:text-white flex items-center justify-center mb-1.5 transition-colors">
+              <Calendar size={18} />
             </div>
-            <span className="text-xs font-semibold leading-tight">Register Visitor</span>
+            <span className="text-xs font-semibold leading-tight">Book a Visit</span>
           </button>
 
           <button
@@ -881,7 +843,10 @@ export default function OfficerDashboard() {
           </button>
 
           <button
-            onClick={() => setShowTransferModal(true)}
+            onClick={() => {
+              switchTab('transfers');
+              setOpenCreateTransferSignal((s) => s + 1);
+            }}
             className="flex flex-col items-center justify-center p-3 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] hover:bg-[#F4F7F9] hover:border-[#6FB8C8] text-[#12304A] transition-all text-center group"
           >
             <div className="w-9 h-9 rounded-lg bg-teal-50 text-teal-700 group-hover:bg-teal-600 group-hover:text-white flex items-center justify-center mb-1.5 transition-colors">
@@ -910,7 +875,7 @@ export default function OfficerDashboard() {
           { key: 'cells', label: 'Cell & Accommodation', icon: Building2 },
           { key: 'incidents', label: 'Incidents & Discipline', icon: AlertTriangle },
           { key: 'transfers', label: 'Transfers Management', icon: ArrowRightLeft },
-          { key: 'visitors', label: 'Visitor Management', icon: UserCheck },
+          { key: 'visits', label: 'Visit Management', icon: Calendar },
           { key: 'rehabilitation', label: 'Rehabilitation Overview', icon: Award },
           { key: 'reports', label: 'Operational Reports', icon: BarChart3 },
         ].map((tab) => {
@@ -928,11 +893,6 @@ export default function OfficerDashboard() {
             >
               <Icon size={16} className={isActive ? 'text-[#1E5A7A]' : 'text-[#667085]'} />
               {tab.label}
-              {tab.key === 'notifications' && (notifications.filter(n => !n.is_read).length > 0) && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-red-600 text-white">
-                  {notifications.filter(n => !n.is_read).length}
-                </span>
-              )}
             </button>
           );
         })}
@@ -990,9 +950,9 @@ export default function OfficerDashboard() {
                               </td>
                               <td className="py-2.5">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                  p.legal_status === 'CONVICTED' ? 'bg-indigo-50 text-indigo-700' : 'bg-amber-50 text-amber-700'
+                                  isSentencedClassification(p.legal_status) ? 'bg-indigo-50 text-indigo-700' : 'bg-amber-50 text-amber-700'
                                 }`}>
-                                  {p.legal_status || 'REMAND'}
+                                  {formatClassificationLabel(p.legal_status)}
                                 </span>
                               </td>
                               <td className="py-2.5 text-right">
@@ -1099,8 +1059,8 @@ export default function OfficerDashboard() {
                     <h2 className="text-base font-bold text-[#12304A] flex items-center gap-2">
                       <UserCheck size={18} className="text-purple-600" /> Authorized Visitors & Screenings
                     </h2>
-                    <button onClick={() => switchTab('visitors')} className="text-xs font-semibold text-[#1E5A7A] hover:underline">
-                      View Registry
+                    <button onClick={() => switchTab('visits')} className="text-xs font-semibold text-[#1E5A7A] hover:underline">
+                      View Visits
                     </button>
                   </div>
                   {overview.recentVisits?.length === 0 ? (
@@ -1178,8 +1138,13 @@ export default function OfficerDashboard() {
                   className="px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-[#FAFCFD] text-[#12304A]"
                 >
                   <option value="">All Legal Classifications</option>
-                  <option value="REMAND">Remand Custody</option>
-                  <option value="CONVICTED">Convicted / Sentenced</option>
+                  <option value="CIVIL_PRISONER">Civil Prisoner</option>
+                  <option value="REMAND">Prisoner Awaiting Trial / Remand Prisoner</option>
+                  <option value="UNDER_EIGHTEEN">Prisoner Under Eighteen Years of Age</option>
+                  <option value="PREVIOUSLY_CONVICTED">Previously Convicted Prisoner</option>
+                  <option value="NOT_PREVIOUSLY_CONVICTED">Prisoner Not Previously Convicted</option>
+                  <option value="CLASSIFIED_BY_SENTENCE_PERIOD">Classification According to Period of Sentence</option>
+                  <option value="CONVICTED">Convicted / Sentenced (Legacy)</option>
                   <option value="APPEAL">Appeal Pending</option>
                 </select>
 
@@ -1237,9 +1202,9 @@ export default function OfficerDashboard() {
                           </td>
                           <td className="py-3 px-4">
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              p.legal_status === 'CONVICTED' ? 'bg-indigo-50 text-indigo-700' : 'bg-amber-50 text-amber-700'
+                              isSentencedClassification(p.legal_status) ? 'bg-indigo-50 text-indigo-700' : 'bg-amber-50 text-amber-700'
                             }`}>
-                              {p.legal_status || 'REMAND'}
+                              {formatClassificationLabel(p.legal_status)}
                             </span>
                           </td>
                           <td className="py-3 px-4">
@@ -1374,133 +1339,19 @@ export default function OfficerDashboard() {
 
           {/* TAB: TRANSFERS MANAGEMENT */}
           {activeTab === 'transfers' && (
-            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
-                    <ArrowRightLeft size={20} className="text-teal-600" /> Inter-Prison Transfers & Escorts
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Scheduled prisoner transfers, court production escorts, and medical transfer logs.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setShowTransferModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold transition-colors"
-                >
-                  <Plus size={15} /> Request Transfer
-                </button>
-              </div>
-
-              <div className="overflow-x-auto border border-[#E2E8F0] rounded-xl">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#667085] uppercase tracking-wider font-semibold">
-                    <tr>
-                      <th className="py-3 px-4">Transfer Reference</th>
-                      <th className="py-3 px-4">Prisoner</th>
-                      <th className="py-3 px-4">Source & Destination</th>
-                      <th className="py-3 px-4">Transfer Reason</th>
-                      <th className="py-3 px-4">Priority</th>
-                      <th className="py-3 px-4">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F1F5F9]">
-                    {transfers.length === 0 ? (
-                      <tr>
-                        <td colSpan="6" className="py-8 text-center text-[#667085]">No transfer records recorded.</td>
-                      </tr>
-                    ) : (
-                      transfers.map((t) => (
-                        <tr key={t.transfer_id} className="hover:bg-[#FAFCFD]">
-                          <td className="py-3 px-4 font-mono font-bold text-[#12304A]">{t.transfer_reference}</td>
-                          <td className="py-3 px-4 font-semibold text-[#12304A]">{t.inmate_name}</td>
-                          <td className="py-3 px-4 text-[#475569]">
-                            {t.from_prison || 'Welikada'} &rarr; <strong className="text-[#12304A]">{t.to_prison}</strong>
-                          </td>
-                          <td className="py-3 px-4 text-[#475569]">{t.transfer_reason}</td>
-                          <td className="py-3 px-4">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              t.priority === 'URGENT' || t.priority === 'HIGH' ? 'bg-red-50 text-red-700' : 'bg-slate-100 text-slate-700'
-                            }`}>
-                              {t.priority}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              t.transfer_status === 'APPROVED' || t.transfer_status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
-                            }`}>
-                              {t.transfer_status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <TransferManagementPanel
+              openCreateSignal={openCreateTransferSignal}
+              onDataMutated={fetchDashboardData}
+            />
           )}
 
-          {/* TAB: VISITOR MANAGEMENT (Section 11) */}
-          {activeTab === 'visitors' && (
-            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
-                    <UserCheck size={20} className="text-purple-600" /> Authorized Visitation Log & Passes
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Registered family, legal, and official visitor admissions subject to institutional screening.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setShowVisitorModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#12304A] hover:bg-[#1E5A7A] text-white rounded-lg text-xs font-semibold transition-colors"
-                >
-                  <Plus size={15} /> Issue Visitor Pass
-                </button>
-              </div>
-
-              <div className="overflow-x-auto border border-[#E2E8F0] rounded-xl">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#667085] uppercase tracking-wider font-semibold">
-                    <tr>
-                      <th className="py-3 px-4">Pass #</th>
-                      <th className="py-3 px-4">Visitor Name</th>
-                      <th className="py-3 px-4">Prisoner Visited</th>
-                      <th className="py-3 px-4">Relationship</th>
-                      <th className="py-3 px-4">Visit Date & Time</th>
-                      <th className="py-3 px-4">Check-in Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F1F5F9]">
-                    {visitors.length === 0 ? (
-                      <tr>
-                        <td colSpan="6" className="py-8 text-center text-[#667085]">No visitors logged today.</td>
-                      </tr>
-                    ) : (
-                      visitors.map((v) => (
-                        <tr key={v.visit_id} className="hover:bg-[#FAFCFD]">
-                          <td className="py-3 px-4 font-mono font-bold text-purple-700">{v.visitor_pass_number || 'PASS-WEL-801'}</td>
-                          <td className="py-3 px-4 font-semibold text-[#12304A]">{v.visitor_name}</td>
-                          <td className="py-3 px-4 text-[#12304A] font-medium">{v.inmate_name}</td>
-                          <td className="py-3 px-4 text-[#667085]">{v.relationship_to_inmate || 'Family'}</td>
-                          <td className="py-3 px-4 text-[#475569]">{new Date(v.visit_date).toLocaleDateString()} {v.visit_time}</td>
-                          <td className="py-3 px-4">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              v.check_out_time ? 'bg-slate-100 text-slate-700' :
-                              v.check_in_time ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
-                            }`}>
-                              {v.check_out_time ? 'CHECKED OUT' : v.check_in_time ? 'ACTIVE VISIT' : 'SCHEDULED'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+          {/* TAB: VISIT MANAGEMENT (also handles legacy ?tab=visitors route cleanly) */}
+          {(activeTab === 'visits' || activeTab === 'visitors') && (
+            <VisitManagementPanel
+              openBookSignal={openBookVisitSignal}
+              defaultPrisonId={overview.institution?.prison_id || ''}
+              onDataMutated={fetchDashboardData}
+            />
           )}
 
           {/* TAB: INCIDENT REPORTING (Section 12) */}
@@ -1718,113 +1569,13 @@ export default function OfficerDashboard() {
               ) : null}
             </div>
           )}
-
-          {/* TAB: PENDING DUTY TASKS (Section 13) */}
-          {activeTab === 'tasks' && (
-            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
-                    <ClipboardCheck size={20} className="text-amber-600" /> Prison Officer Assigned Duty Checklist
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Operational responsibilities and directives assigned to Officer {user?.fullName}.
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                {tasks.length === 0 ? (
-                  <p className="text-sm text-[#667085] py-8 text-center">No pending duty tasks assigned.</p>
-                ) : (
-                  tasks.map((t) => (
-                    <div key={t.task_id} className="p-4 rounded-xl border border-[#D9E2E8] bg-[#FAFCFD] flex items-start justify-between gap-4">
-                      <div className="flex items-start gap-3">
-                        <button
-                          onClick={() => handleToggleTask(t.task_id, t.status)}
-                          className={`mt-0.5 w-5 h-5 rounded border flex items-center justify-center transition-colors ${
-                            t.status === 'COMPLETED' ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-[#D9E2E8] bg-white text-transparent hover:border-[#6FB8C8]'
-                          }`}
-                        >
-                          <Check size={13} />
-                        </button>
-                        <div>
-                          <h4 className={`text-sm font-bold ${t.status === 'COMPLETED' ? 'line-through text-[#667085]' : 'text-[#12304A]'}`}>
-                            {t.title}
-                          </h4>
-                          <p className="text-xs text-[#475569] mt-0.5">{t.description}</p>
-                          <div className="flex items-center gap-3 mt-2 text-[11px] text-[#667085]">
-                            <span>Priority: <strong className={t.priority === 'HIGH' || t.priority === 'URGENT' ? 'text-red-600' : 'text-[#12304A]'}>{t.priority}</strong></span>
-                            <span>&bull;</span>
-                            <span>Due Date: {t.due_date ? new Date(t.due_date).toLocaleDateString() : 'Today'}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <span className={`px-2.5 py-1 rounded text-xs font-bold ${
-                        t.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-700' :
-                        t.status === 'IN_PROGRESS' ? 'bg-blue-50 text-blue-700' : 'bg-amber-50 text-amber-700'
-                      }`}>
-                        {t.status}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* TAB: NOTIFICATIONS (Section 13) */}
-          {activeTab === 'notifications' && (
-            <div className="bg-white rounded-2xl border border-[#D9E2E8] p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h2 className="text-lg font-bold text-[#12304A] flex items-center gap-2">
-                    <Bell size={20} className="text-[#1E5A7A]" /> Custodial Notifications & Directives
-                  </h2>
-                  <p className="text-xs text-[#667085]">
-                    Administrative briefings, committal notices, and transfer advisories.
-                  </p>
-                </div>
-              </div>
-
-              <div className="divide-y divide-[#F1F5F9]">
-                {notifications.length === 0 ? (
-                  <p className="text-sm text-[#667085] py-8 text-center">No notifications at this time.</p>
-                ) : (
-                  notifications.map((n) => (
-                    <div key={n.notification_id} className={`py-4 flex items-start justify-between gap-4 ${!n.is_read ? 'bg-blue-50/40 px-3 rounded-xl' : ''}`}>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-[#12304A]">{n.title}</span>
-                          {!n.is_read && (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-blue-600 text-white">NEW</span>
-                          )}
-                        </div>
-                        <p className="text-xs text-[#475569] mt-1">{n.message}</p>
-                        <div className="text-[11px] text-[#667085] mt-1">{new Date(n.created_at).toLocaleString()}</div>
-                      </div>
-                      {!n.is_read && (
-                        <button
-                          onClick={() => handleMarkNotificationRead(n.notification_id)}
-                          className="text-xs text-[#1E5A7A] hover:underline font-semibold whitespace-nowrap"
-                        >
-                          Mark Read
-                        </button>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
         </>
       )}
 
       {/* 6. MODAL: PRISONER DOSSIER (Section 9) */}
       {selectedPrisonerDossier && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
+          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-4 mb-4">
               <div className="flex items-center gap-3">
                 {selectedPrisonerDossier.photo && !dossierPhotoFailed ? (
@@ -1844,15 +1595,29 @@ export default function OfficerDashboard() {
                   <div className="text-xs text-[#667085] font-mono">ID: {selectedPrisonerDossier.inmate_number} &middot; NIC: {selectedPrisonerDossier.NIC || 'None'}</div>
                 </div>
               </div>
-              <button onClick={() => setSelectedPrisonerDossier(null)} className="p-1 rounded-lg text-[#667085] hover:bg-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDossierTransfer(null);
+                  setSelectedPrisonerDossier(null);
+                }}
+                className="p-1 rounded-lg text-[#667085] hover:bg-slate-100"
+              >
                 <X size={20} />
               </button>
             </div>
 
             {/* Inmate Attributes */}
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl text-xs mb-5">
+              <div>
+                <span className="text-[#667085]">Current Prison:</span>
+                <div className="font-bold text-[#12304A]">
+                  {selectedPrisonerDossier.prison_name || 'Unassigned'}
+                  {selectedPrisonerDossier.prison_code ? ` (${selectedPrisonerDossier.prison_code})` : ''}
+                </div>
+              </div>
               <div><span className="text-[#667085]">Cell Allocation:</span> <div className="font-bold text-[#12304A]">{selectedPrisonerDossier.block ? `Block ${selectedPrisonerDossier.block}-${selectedPrisonerDossier.cell_number}` : 'Unassigned'}</div></div>
-              <div><span className="text-[#667085]">Legal Classification:</span> <div className="font-bold text-indigo-700">{selectedPrisonerDossier.legal_status}</div></div>
+              <div><span className="text-[#667085]">Legal Classification:</span> <div className="font-bold text-indigo-700">{formatClassificationLabel(selectedPrisonerDossier.legal_status)}</div></div>
               <div><span className="text-[#667085]">Custody Status:</span> <div className="font-bold text-emerald-700">{selectedPrisonerDossier.inmate_status}</div></div>
               <div><span className="text-[#667085]">Gender / Age:</span> <div className="font-bold text-[#12304A]">{selectedPrisonerDossier.gender} &middot; {selectedPrisonerDossier.date_of_birth ? new Date(selectedPrisonerDossier.date_of_birth).toLocaleDateString() : '—'}</div></div>
               <div><span className="text-[#667085]">Emergency Contact:</span> <div className="font-bold text-[#12304A]">{selectedPrisonerDossier.next_of_kin_name || 'None'} ({selectedPrisonerDossier.next_of_kin_phone || '—'})</div></div>
@@ -1874,10 +1639,202 @@ export default function OfficerDashboard() {
               </div>
             )}
 
+            {/* Prison Transfer History (Read-Only Historical Ledger) */}
+            <div className="mb-5">
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-xs font-bold text-[#667085] uppercase tracking-wider flex items-center gap-1.5">
+                  <ArrowRightLeft size={14} className="text-[#1E5A7A]" /> Prison Transfer History ({selectedPrisonerDossier.transfers?.length || 0})
+                </h4>
+                <span className="text-[11px] text-[#667085]">
+                  Historical movements only &bull; Current prison reflects verified custody placement
+                </span>
+              </div>
+              {(!selectedPrisonerDossier.transfers || selectedPrisonerDossier.transfers.length === 0) ? (
+                <div className="p-4 rounded-xl border border-[#D9E2EC] bg-[#F4F7F9] text-xs text-[#667085] text-center">
+                  No prison transfer history recorded for this inmate.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-[#D9E2EC] rounded-xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#F8FAFC] border-b border-[#D9E2EC] text-[#667085] uppercase tracking-wider font-semibold text-[10px]">
+                      <tr>
+                        <th className="py-2.5 px-3">Transfer Ref</th>
+                        <th className="py-2.5 px-3">From Prison</th>
+                        <th className="py-2.5 px-3">To Prison</th>
+                        <th className="py-2.5 px-3">Request Date</th>
+                        <th className="py-2.5 px-3">Scheduled Date</th>
+                        <th className="py-2.5 px-3">Transfer Reason</th>
+                        <th className="py-2.5 px-3">Requested By</th>
+                        <th className="py-2.5 px-3">Priority</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3 text-right">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9]">
+                      {selectedPrisonerDossier.transfers.map((trf) => (
+                        <tr key={trf.transfer_id} className="hover:bg-[#FAFCFD]">
+                          <td className="py-2.5 px-3 font-mono font-bold text-[#12304A] whitespace-nowrap">
+                            {trf.transfer_reference}
+                          </td>
+                          <td className="py-2.5 px-3 text-[#475569]">{trf.from_prison || trf.from_prison_id || '—'}</td>
+                          <td className="py-2.5 px-3 font-semibold text-[#12304A]">
+                            {trf.to_prison || trf.destination_prison || trf.to_prison_id || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[#475569] whitespace-nowrap">
+                            {trf.request_date || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[#1E5A7A] whitespace-nowrap">
+                            {trf.scheduled_date || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 max-w-[160px] truncate text-[#1F2933]" title={trf.transfer_reason}>
+                            {trf.transfer_reason}
+                          </td>
+                          <td className="py-2.5 px-3 text-[#475569]">
+                            {trf.requested_by_name || trf.requested_by || '—'}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              trf.priority === 'URGENT' || trf.priority === 'HIGH'
+                                ? 'bg-red-50 text-red-700'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}>
+                              {trf.priority}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              TRANSFER_HISTORY_STATUS_STYLES[trf.transfer_status] || 'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}>
+                              {trf.transfer_status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedDossierTransfer(trf)}
+                              className="px-2.5 py-1 rounded-lg border border-[#D9E2EC] text-[#12304A] hover:bg-[#F4F7F9] font-semibold text-[11px] whitespace-nowrap"
+                            >
+                              View Details
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
             {/* Privacy Notice */}
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 flex items-center gap-2">
               <ShieldAlert size={16} className="flex-shrink-0 text-amber-700" />
               <span>Privileged legal representations and medical records are restricted to Legal Officers and Medical Officers.</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6B. MODAL: INMATE TRANSFER RECORD DETAILS (READ-ONLY) */}
+      {selectedDossierTransfer && selectedPrisonerDossier && (
+        <div className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D9E2EC] w-full max-w-2xl p-6 shadow-2xl my-4 text-xs">
+            <div className="flex items-start justify-between border-b border-[#D9E2EC] pb-3 mb-4">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono font-bold text-[#1E5A7A] bg-[#F4F7F9] px-2.5 py-0.5 rounded">
+                    {selectedDossierTransfer.transfer_reference}
+                  </span>
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                    TRANSFER_HISTORY_STATUS_STYLES[selectedDossierTransfer.transfer_status] || 'bg-slate-100 text-slate-700 border-slate-200'
+                  }`}>
+                    {selectedDossierTransfer.transfer_status}
+                  </span>
+                </div>
+                <h3 className="text-base font-bold text-[#12304A] mt-1.5">
+                  Transfer Record Details — {selectedPrisonerDossier.full_name} ({selectedPrisonerDossier.inmate_number})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDossierTransfer(null)}
+                className="text-[#667085] hover:text-[#12304A]"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#F4F7F9] p-4 rounded-xl border border-[#D9E2EC] mb-4">
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Transfer Reference</span>
+                <span className="font-mono font-bold text-[#12304A]">{selectedDossierTransfer.transfer_reference}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Current Transfer Status</span>
+                <span className="font-bold text-[#12304A]">{selectedDossierTransfer.transfer_status}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Inmate Name & Number</span>
+                <span className="font-semibold text-[#1F2933]">
+                  {selectedPrisonerDossier.full_name} ({selectedPrisonerDossier.inmate_number})
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Priority</span>
+                <span className="font-bold text-[#12304A]">{selectedDossierTransfer.priority}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Originating Prison</span>
+                <span className="font-semibold text-[#1F2933]">
+                  {selectedDossierTransfer.from_prison || selectedDossierTransfer.from_prison_id || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Receiving Prison</span>
+                <span className="font-semibold text-[#12304A]">
+                  {selectedDossierTransfer.to_prison || selectedDossierTransfer.destination_prison || selectedDossierTransfer.to_prison_id || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Request Date</span>
+                <span className="font-mono text-[#1F2933]">{selectedDossierTransfer.request_date || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Scheduled Date</span>
+                <span className="font-mono text-[#12304A]">{selectedDossierTransfer.scheduled_date || 'Not Scheduled'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Requested By</span>
+                <span className="text-[#1F2933]">
+                  {selectedDossierTransfer.requested_by_name || selectedDossierTransfer.requested_by || '—'}
+                  {selectedDossierTransfer.requested_by_staff_number ? ` (${selectedDossierTransfer.requested_by_staff_number})` : ''}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Created Date</span>
+                <span className="font-mono text-[#1F2933]">{selectedDossierTransfer.created_at || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Last Updated Date</span>
+                <span className="font-mono text-[#1F2933]">{selectedDossierTransfer.updated_at || '—'}</span>
+              </div>
+              <div className="sm:col-span-2">
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Transfer Reason</span>
+                <span className="font-medium text-[#1F2933]">{selectedDossierTransfer.transfer_reason}</span>
+              </div>
+              <div className="sm:col-span-2">
+                <span className="text-[10px] uppercase font-semibold text-[#667085] block">Remarks</span>
+                <span className="text-[#1F2933] whitespace-pre-line">{selectedDossierTransfer.remarks || '—'}</span>
+              </div>
+            </div>
+
+            <div className="flex justify-end border-t border-[#D9E2EC] pt-3">
+              <button
+                type="button"
+                onClick={() => setSelectedDossierTransfer(null)}
+                className="px-4 py-2 rounded-lg border border-[#D9E2EC] bg-white text-[#12304A] hover:bg-[#F4F7F9] font-semibold"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>
@@ -2214,9 +2171,10 @@ export default function OfficerDashboard() {
                       onChange={(e) => setAdmissionForm({ ...admissionForm, admission_type: e.target.value })}
                       className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
                     >
-                      <option value="Court Committal">Court Committal</option>
-                      <option value="Transfer-In">Transfer-In</option>
-                      <option value="Readmission">Readmission</option>
+                      <option value="Remand Prisoner">Remand Prisoner</option>
+                      <option value="Convicted / Sentenced Prisoner">Convicted / Sentenced Prisoner</option>
+                      <option value="Civil Prisoner">Civil Prisoner</option>
+                      <option value="Other Court-Ordered Detention">Other Court-Ordered Detention</option>
                     </select>
                   </div>
                 </div>
@@ -2229,34 +2187,46 @@ export default function OfficerDashboard() {
                       onChange={(e) => setAdmissionForm({ ...admissionForm, legal_status: e.target.value })}
                       className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
                     >
-                      <option value="REMAND">Remand Custody</option>
-                      <option value="CONVICTED">Convicted / Sentenced</option>
+                      <option value="CIVIL_PRISONER">Civil Prisoner</option>
+                      <option value="REMAND">Prisoner Awaiting Trial / Remand Prisoner</option>
+                      <option value="UNDER_EIGHTEEN">Prisoner Under Eighteen Years of Age</option>
+                      <option value="PREVIOUSLY_CONVICTED">Previously Convicted Prisoner</option>
+                      <option value="NOT_PREVIOUSLY_CONVICTED">Prisoner Not Previously Convicted</option>
+                      <option value="CLASSIFIED_BY_SENTENCE_PERIOD">Classification According to Period of Sentence</option>
                     </select>
                   </div>
                   <div>
                     <label className="block font-semibold text-[#12304A] mb-1">Committing Authority</label>
-                    <input
-                      type="text"
-                      maxLength={150}
+                    <select
                       value={admissionForm.committing_authority}
                       onChange={(e) => setAdmissionForm({ ...admissionForm, committing_authority: e.target.value })}
-                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                      placeholder="e.g. Colombo Chief Magistrate"
-                    />
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                    >
+                      <option value="">-- Select Committing Authority --</option>
+                      <option value="Magistrate">Magistrate</option>
+                      <option value="High Court Judge">High Court Judge</option>
+                      <option value="Other Competent Court / Judicial Authority">Other Competent Court / Judicial Authority</option>
+                    </select>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block font-semibold text-[#12304A] mb-1">Committing Court</label>
-                    <input
-                      type="text"
-                      maxLength={150}
+                    <select
                       value={admissionForm.court_name}
                       onChange={(e) => setAdmissionForm({ ...admissionForm, court_name: e.target.value })}
-                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                      placeholder="e.g. High Court of Colombo"
-                    />
+                      className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
+                    >
+                      <option value="">-- Select Committing Court --</option>
+                      <option value="Magistrate's Court">Magistrate&apos;s Court</option>
+                      <option value="High Court">High Court</option>
+                      <option value="High Court of the Republic of Sri Lanka">High Court of the Republic of Sri Lanka</option>
+                      <option value="Provincial High Court">Provincial High Court</option>
+                      <option value="District Court">District Court</option>
+                      <option value="Primary Court">Primary Court</option>
+                      <option value="Other Competent Court">Other Competent Court</option>
+                    </select>
                   </div>
                   <div>
                     <label className="block font-semibold text-[#12304A] mb-1">Case Number</label>
@@ -2435,187 +2405,6 @@ export default function OfficerDashboard() {
                   className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold disabled:opacity-50"
                 >
                   {submittingIncident ? 'Logging...' : 'Submit Incident'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 9. MODAL: REGISTER VISITOR */}
-      {showVisitorModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-md p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
-              <h3 className="text-base font-bold text-[#12304A] flex items-center gap-2">
-                <UserCheck size={18} className="text-purple-600" /> Issue Visitor Pass
-              </h3>
-              <button onClick={() => setShowVisitorModal(false)} className="text-[#667085] hover:text-[#12304A]">
-                <X size={20} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitVisitor} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Visitor Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={newVisitor.visitor_name}
-                  onChange={(e) => setNewVisitor({ ...newVisitor, visitor_name: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                  placeholder="e.g. Kamani Perera"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">ID Number (NIC/Passport) *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newVisitor.id_number}
-                    onChange={(e) => setNewVisitor({ ...newVisitor, id_number: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
-                    placeholder="e.g. 198578912345"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Contact Phone</label>
-                  <input
-                    type="text"
-                    value={newVisitor.phone}
-                    onChange={(e) => setNewVisitor({ ...newVisitor, phone: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                    placeholder="0771234567"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Inmate ID Being Visited *</label>
-                  <input
-                    type="number"
-                    required
-                    value={newVisitor.inmate_id}
-                    onChange={(e) => setNewVisitor({ ...newVisitor, inmate_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
-                    placeholder="e.g. 1"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#12304A] mb-1">Relationship *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newVisitor.relationship}
-                    onChange={(e) => setNewVisitor({ ...newVisitor, relationship: e.target.value })}
-                    className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                    placeholder="e.g. Spouse / Mother"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowVisitorModal(false)}
-                  className="px-3 py-2 rounded-lg border border-[#D9E2E8] text-[#667085] hover:bg-slate-50 font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingVisitor}
-                  className="px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white rounded-lg font-bold disabled:opacity-50"
-                >
-                  {submittingVisitor ? 'Processing...' : 'Authorize Visit'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 10. MODAL: SUBMIT TRANSFER REQUEST */}
-      {showTransferModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D9E2E8] w-full max-w-md p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 mb-4">
-              <h3 className="text-base font-bold text-[#12304A] flex items-center gap-2">
-                <ArrowRightLeft size={18} className="text-teal-600" /> Inter-Prison Transfer Request
-              </h3>
-              <button onClick={() => setShowTransferModal(false)} className="text-[#667085] hover:text-[#12304A]">
-                <X size={20} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitTransfer} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Prisoner ID *</label>
-                <input
-                  type="number"
-                  required
-                  value={newTransfer.inmate_id}
-                  onChange={(e) => setNewTransfer({ ...newTransfer, inmate_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs font-mono"
-                  placeholder="e.g. 1"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Destination Facility *</label>
-                <select
-                  value={newTransfer.to_prison_id}
-                  onChange={(e) => setNewTransfer({ ...newTransfer, to_prison_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
-                >
-                  <option value="PRN002">Colombo Central Remand Prison</option>
-                  <option value="PRN003">Bogambara Correctional Facility</option>
-                  <option value="PRN004">Mahara Central Prison</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Reason for Transfer *</label>
-                <input
-                  type="text"
-                  required
-                  value={newTransfer.transfer_reason}
-                  onChange={(e) => setNewTransfer({ ...newTransfer, transfer_reason: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs"
-                  placeholder="e.g. Court appearance / Medical evaluation"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#12304A] mb-1">Priority Level</label>
-                <select
-                  value={newTransfer.priority}
-                  onChange={(e) => setNewTransfer({ ...newTransfer, priority: e.target.value })}
-                  className="w-full px-3 py-2 border border-[#D9E2E8] rounded-lg text-xs bg-white"
-                >
-                  <option value="MEDIUM">MEDIUM</option>
-                  <option value="HIGH">HIGH</option>
-                  <option value="URGENT">URGENT</option>
-                </select>
-              </div>
-
-              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowTransferModal(false)}
-                  className="px-3 py-2 rounded-lg border border-[#D9E2E8] text-[#667085] hover:bg-slate-50 font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingTransfer}
-                  className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-bold disabled:opacity-50"
-                >
-                  {submittingTransfer ? 'Submitting...' : 'Request Transfer'}
                 </button>
               </div>
             </form>

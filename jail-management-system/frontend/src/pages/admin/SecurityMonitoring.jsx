@@ -4,6 +4,7 @@ import { userAccountApi } from '../../api/userAccountApi';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import StatusBadge from '../../components/common/StatusBadge';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
+import ConfirmDialog from '../../components/common/ConfirmDialog';
 import {
   Shield, Lock, Unlock, ShieldAlert, ShieldCheck, KeyRound,
   RefreshCw, AlertCircle, CheckCircle2, Ban
@@ -15,6 +16,7 @@ export default function SecurityMonitoring() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [confirmUnlockTarget, setConfirmUnlockTarget] = useState(null);
 
   const fetchSecurityData = useCallback(async () => {
     setLoading(true);
@@ -32,14 +34,21 @@ export default function SecurityMonitoring() {
   }, []);
 
   useEffect(() => {
-    fetchSecurityData();
+    let mounted = true;
+    Promise.resolve().then(() => {
+      if (mounted) fetchSecurityData();
+    });
+    return () => { mounted = false; };
   }, [fetchSecurityData]);
 
-  const handleUnlock = async (userId, username) => {
+  const handleConfirmUnlock = async () => {
+    if (!confirmUnlockTarget) return;
+    const { user_id: userId, username } = confirmUnlockTarget;
+    setConfirmUnlockTarget(null);
     setError('');
     setSuccess('');
     try {
-      await userAccountApi.updateStatus(userId, { unlock: true });
+      await userAccountApi.unlockAccount(userId, 'Manual administrative unlock from Security Monitoring');
       setSuccess(`Unlocked account "${username}" successfully.`);
       fetchSecurityData();
     } catch (err) {
@@ -148,15 +157,18 @@ export default function SecurityMonitoring() {
                       <div>
                         <div className="font-bold text-[#12304A]">{acc.full_name} (@{acc.username})</div>
                         <div className="text-[#667085]">
-                          {acc.failed_login_attempts} failed attempts · Locked until {new Date(acc.locked_until).toLocaleTimeString()}
+                          {acc.staff_number} · {ROLE_LABELS[acc.role] || acc.role} · {acc.prison_name || 'Unassigned'}
+                        </div>
+                        <div className="text-[#667085]">
+                          {acc.failed_login_attempts} failed attempts · Locked until {new Date(acc.locked_until).toLocaleString()}
                         </div>
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleUnlock(acc.user_id, acc.username)}
+                        onClick={() => setConfirmUnlockTarget(acc)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-amber-300 text-amber-700 hover:bg-amber-50 font-semibold"
                       >
-                        <Unlock size={13} /> Unlock
+                        <Unlock size={13} /> Unlock Account
                       </button>
                     </div>
                   ))}
@@ -216,6 +228,15 @@ export default function SecurityMonitoring() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(confirmUnlockTarget)}
+        title="Unlock Locked User Account"
+        message={confirmUnlockTarget ? `Account '${confirmUnlockTarget.username}' was temporarily locked due to ${confirmUnlockTarget.failed_login_attempts || 5} failed login attempts. Confirming will reset failed login attempts to 0 and clear the lockout timestamp while preserving role, password, and 2FA settings.` : ''}
+        variant="warning"
+        onConfirm={handleConfirmUnlock}
+        onCancel={() => setConfirmUnlockTarget(null)}
+      />
     </DashboardLayout>
   );
 }

@@ -1,6 +1,5 @@
 const legalService = require('../services/legalService');
 const pool = require('../config/database');
-const path = require('path');
 const fs = require('fs');
 
 function getAuthUser(req) {
@@ -41,6 +40,7 @@ async function getCases(req, res, next) {
       status: req.query.status,
       court: req.query.court,
       priority: req.query.priority,
+      caseType: req.query.case_type,
       inmateId: req.query.inmate_id,
       page: req.query.page,
       limit: req.query.limit,
@@ -123,12 +123,28 @@ async function getHearings(req, res, next) {
       date: req.query.date,
       status: req.query.status,
       type: req.query.type,
+      scope: req.query.scope,
       search: req.query.search,
       page: req.query.page,
       limit: req.query.limit,
       authUser: getAuthUser(req)
     });
     res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * GET /api/legal/hearings/:id
+ */
+async function getHearingById(req, res, next) {
+  try {
+    const hearing = await legalService.getHearingById(req.params.id, getAuthUser(req));
+    if (!hearing) {
+      return res.status(404).json({ success: false, error: 'Court hearing not found' });
+    }
+    res.json({ success: true, data: hearing });
   } catch (err) {
     next(err);
   }
@@ -263,24 +279,25 @@ async function updateDocumentStatus(req, res, next) {
  */
 async function downloadDocument(req, res, next) {
   try {
-    const [docs] = await pool.query('SELECT * FROM legal_document WHERE document_id = ?', [req.params.id]);
-    if (docs.length === 0) {
-      return res.status(404).json({ success: false, error: 'Document not found' });
-    }
+    const { doc, safeAbsPath } = await legalService.getAuthorizedDocumentForDownload(
+      req.params.id,
+      getAuthUser(req)
+    );
+    const isPreview = req.query.mode === 'preview';
+    const rawName = (doc.original_name || doc.file_name || `${doc.document_reference}.pdf`)
+      .replace(/["\r\n]/g, '_');
+    const dispositionType = isPreview ? 'inline' : 'attachment';
 
-    const doc = docs[0];
-    const absPath = path.resolve(doc.file_path);
-
-    if (fs.existsSync(absPath)) {
+    if (safeAbsPath && fs.existsSync(safeAbsPath)) {
       res.setHeader('Content-Type', doc.mime_type || 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${doc.original_name || doc.file_name}"`);
-      return res.sendFile(absPath);
+      res.setHeader('Content-Disposition', `${dispositionType}; filename="${rawName}"`);
+      return res.sendFile(safeAbsPath);
     }
 
-    res.setHeader('Content-Type', 'text/plain');
-    res.setHeader('Content-Disposition', `attachment; filename="${doc.document_reference}.txt"`);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `${dispositionType}; filename="${doc.document_reference}.txt"`);
     res.send(
-      `DEPARTMENT OF PRISONS - SRI LANKA\nLEGAL DOCUMENT CERTIFICATE\n\nReference: ${doc.document_reference}\nTitle: ${doc.title}\nType: ${doc.document_type}\nStatus: ${doc.verification_status}\nUploaded: ${doc.created_at}\n\n[Certified Judicial Document on Institutional Archive Record]`
+      `DEPARTMENT OF PRISONS - SRI LANKA\nLEGAL DOCUMENT CERTIFICATE\n\nReference: ${doc.document_reference}\nTitle: ${doc.title}\nType: ${doc.document_type}\nInmate: ${doc.inmate_name} (${doc.inmate_number})\nRelated Case: ${doc.case_number || 'General Legal Record'}\nStatus: ${doc.verification_status}\nUploaded: ${doc.created_at}\nRemarks: ${doc.remarks || 'None'}\n\n[Certified Judicial Document Record - No binary attachment uploaded]`
     );
   } catch (err) {
     next(err);
@@ -468,6 +485,18 @@ async function getPrisonerLegalRecords(req, res, next) {
 }
 
 /**
+ * GET /api/legal/prisoners/:id
+ */
+async function getPrisonerLegalDetail(req, res, next) {
+  try {
+    const detail = await legalService.getPrisonerLegalDetail(req.params.id, getAuthUser(req));
+    res.json({ success: true, data: detail });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
  * GET /api/legal/updates
  */
 async function getCaseUpdates(req, res, next) {
@@ -491,6 +520,7 @@ module.exports = {
   createCase,
   updateCase,
   getHearings,
+  getHearingById,
   scheduleHearing,
   updateHearing,
   getDocuments,
@@ -507,5 +537,6 @@ module.exports = {
   getProfile,
   getReports,
   getPrisonerLegalRecords,
+  getPrisonerLegalDetail,
   getCaseUpdates
 };

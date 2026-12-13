@@ -3,8 +3,16 @@ const router = express.Router();
 const legalController = require('../controllers/legalController');
 const { isAuthenticated } = require('../middleware/authenticate');
 const { requireRole } = require('../middleware/authorize');
-const { validateParams, validateQuery } = require('../middleware/validate');
+const { validateParams, validateQuery, validateBody } = require('../middleware/validate');
 const { idParamSchema, paginationQuerySchema } = require('../validators/commonValidator');
+const {
+  createCaseSchema,
+  updateCaseSchema,
+  scheduleHearingSchema,
+  updateHearingSchema,
+  uploadDocumentSchema,
+  updateDocumentStatusSchema
+} = require('../validators/legalValidator');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -68,18 +76,19 @@ router.get('/profile', legalController.getProfile);
 // 2. Legal Case Management
 router.get('/cases', validateQuery(paginationQuerySchema), legalController.getCases);
 router.get('/cases/:id', validateParams(idParamSchema), legalController.getCaseById);
-router.post('/cases', legalController.createCase);
-router.patch('/cases/:id', validateParams(idParamSchema), legalController.updateCase);
+router.post('/cases', validateBody(createCaseSchema), legalController.createCase);
+router.patch('/cases/:id', validateParams(idParamSchema), validateBody(updateCaseSchema), legalController.updateCase);
 
 // 3. Court Hearings
 router.get('/hearings', validateQuery(paginationQuerySchema), legalController.getHearings);
-router.post('/hearings', legalController.scheduleHearing);
-router.patch('/hearings/:id', validateParams(idParamSchema), legalController.updateHearing);
+router.get('/hearings/:id', validateParams(idParamSchema), legalController.getHearingById);
+router.post('/hearings', validateBody(scheduleHearingSchema), legalController.scheduleHearing);
+router.patch('/hearings/:id', validateParams(idParamSchema), validateBody(updateHearingSchema), legalController.updateHearing);
 
 // 4. Legal Documents & Court Orders
 router.get('/documents', validateQuery(paginationQuerySchema), legalController.getDocuments);
-router.post('/documents', upload.single('document_file'), legalController.uploadDocument);
-router.patch('/documents/:id/status', validateParams(idParamSchema), legalController.updateDocumentStatus);
+router.post('/documents', upload.single('document_file'), validateBody(uploadDocumentSchema), legalController.uploadDocument);
+router.patch('/documents/:id/status', validateParams(idParamSchema), validateBody(updateDocumentStatusSchema), legalController.updateDocumentStatus);
 router.get('/documents/:id/download', validateParams(idParamSchema), legalController.downloadDocument);
 
 // 5. Legal Aid & Representation
@@ -100,6 +109,7 @@ router.get('/reports', legalController.getReports);
 
 // 9. Prisoner Legal Records & Case Updates
 router.get('/prisoners', validateQuery(paginationQuerySchema), legalController.getPrisonerLegalRecords);
+router.get('/prisoners/:id', validateParams(idParamSchema), legalController.getPrisonerLegalDetail);
 router.get('/updates', legalController.getCaseUpdates);
 
 module.exports = router;

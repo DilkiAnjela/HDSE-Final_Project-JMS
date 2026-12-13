@@ -1,38 +1,37 @@
+import { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Toaster } from 'sonner';
 import ErrorBoundary from './components/common/ErrorBoundary';
-
-// Authentication Pages
-import Login from './pages/auth/Login';
-import Setup2FA from './pages/auth/Setup2FA';
-import Verify2FA from './pages/auth/Verify2FA';
-import ForgotPassword from './pages/auth/ForgotPassword';
-import ResetPassword from './pages/auth/ResetPassword';
-import ActivateAccount from './pages/auth/ActivateAccount';
-
-// Admin Pages
-import AdminDashboard from './pages/admin/AdminDashboard';
-import StaffList from './pages/admin/StaffList';
-import StaffForm from './pages/admin/StaffForm';
-import UserAccounts from './pages/admin/UserAccounts';
-import PrisonManagement from './pages/admin/PrisonManagement';
-import AuditLogs from './pages/admin/AuditLogs';
-import SecurityMonitoring from './pages/admin/SecurityMonitoring';
-
-// Common Authenticated Pages
-import Profile from './pages/Profile';
-import SecuritySettings from './pages/SecuritySettings';
-import OfficerDashboard from './pages/OfficerDashboard';
-import LegalDashboard from './pages/legal/LegalDashboard';
-import MedicalDashboard from './pages/medical/MedicalDashboard';
-import RehabilitationDashboard from './pages/rehabilitation/RehabilitationDashboard';
-import ReportsPage from './pages/reports/ReportsPage';
-import Unauthorized from './pages/Unauthorized';
-
-// Route Guards
 import ProtectedRoute from './components/auth/ProtectedRoute';
 import LoadingSpinner from './components/common/LoadingSpinner';
+
+// Authentication Pages
+const Login = lazy(() => import('./pages/auth/Login'));
+const Setup2FA = lazy(() => import('./pages/auth/Setup2FA'));
+const Verify2FA = lazy(() => import('./pages/auth/Verify2FA'));
+const ForgotPassword = lazy(() => import('./pages/auth/ForgotPassword'));
+const ResetPassword = lazy(() => import('./pages/auth/ResetPassword'));
+const ActivateAccount = lazy(() => import('./pages/auth/ActivateAccount'));
+
+// Admin Pages
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
+const StaffList = lazy(() => import('./pages/admin/StaffList'));
+const StaffForm = lazy(() => import('./pages/admin/StaffForm'));
+const UserAccounts = lazy(() => import('./pages/admin/UserAccounts'));
+const PrisonManagement = lazy(() => import('./pages/admin/PrisonManagement'));
+const AuditLogs = lazy(() => import('./pages/admin/AuditLogs'));
+const SecurityMonitoring = lazy(() => import('./pages/admin/SecurityMonitoring'));
+
+// Common & Role Dashboards
+const Profile = lazy(() => import('./pages/Profile'));
+const SecuritySettings = lazy(() => import('./pages/SecuritySettings'));
+const OfficerDashboard = lazy(() => import('./pages/OfficerDashboard'));
+const LegalDashboard = lazy(() => import('./pages/legal/LegalDashboard'));
+const MedicalDashboard = lazy(() => import('./pages/medical/MedicalDashboard'));
+const RehabilitationDashboard = lazy(() => import('./pages/rehabilitation/RehabilitationDashboard'));
+const ReportsPage = lazy(() => import('./pages/reports/ReportsPage'));
+const Unauthorized = lazy(() => import('./pages/Unauthorized'));
 
 function RootRedirect() {
   const { user, loading, getDashboardRoute } = useAuth();
@@ -50,7 +49,8 @@ function PublicRoute({ children }) {
 
 function AppRoutes() {
   return (
-    <Routes>
+    <Suspense fallback={<LoadingSpinner fullScreen />}>
+      <Routes>
       {/* Root redirect */}
       <Route path="/" element={<RootRedirect />} />
 
@@ -256,7 +256,8 @@ function AppRoutes() {
 
       {/* Fallback */}
       <Route path="*" element={<RootRedirect />} />
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 }
 

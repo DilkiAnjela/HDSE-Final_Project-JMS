@@ -9,6 +9,7 @@ const {
   createUserAccountSchema,
   updateUserRoleSchema,
   updateUserStatusSchema,
+  unlockAccountSchema,
   updateUserAccountSchema
 } = require('../validators/userAccountValidator');
 
@@ -23,6 +24,7 @@ router.put('/:id', validateParams(idParamSchema), validateBody(updateUserAccount
 router.patch('/:id', validateParams(idParamSchema), validateBody(updateUserAccountSchema), userAccountController.updateAccount);
 router.patch('/:id/role', validateParams(idParamSchema), validateBody(updateUserRoleSchema), userAccountController.updateRole);
 router.patch('/:id/status', validateParams(idParamSchema), validateBody(updateUserStatusSchema), userAccountController.updateStatus);
+router.post('/:id/unlock', validateParams(idParamSchema), validateBody(unlockAccountSchema), userAccountController.unlockAccount);
 router.post('/:id/resend-activation', validateParams(idParamSchema), userAccountController.resendActivation);
 router.post('/:id/reset-mfa', validateParams(idParamSchema), userAccountController.resetMfa);
 router.post('/:id/initiate-password-reset', validateParams(idParamSchema), userAccountController.initiatePasswordReset);

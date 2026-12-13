@@ -44,7 +44,9 @@ async function authenticateUser({ username, password, portalType, designation, i
   const [users] = await pool.query(
     `SELECT u.user_id, u.staff_id, u.username, u.password_hash, u.role,
             u.two_factor_enabled, u.two_factor_secret_encrypted,
-            u.failed_login_attempts, u.locked_until, u.account_status,
+            u.failed_login_attempts, u.locked_until,
+            TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS lockout_remaining_seconds,
+            u.account_status,
             s.full_name, s.staff_number, s.status AS employment_status, s.email, s.designation
      FROM useraccount u
      JOIN staff s ON u.staff_id = s.staff_id
@@ -67,12 +69,30 @@ async function authenticateUser({ username, password, portalType, designation, i
 
   const user = users[0];
 
-  // 1. Check account lockout
-  if (user.locked_until && new Date(user.locked_until) > new Date()) {
-    const remainingMinutes = Math.ceil((new Date(user.locked_until) - new Date()) / 60000);
-    const error = new Error(`Account is temporarily locked due to multiple failed login attempts. Try again in ${remainingMinutes} minute(s).`);
-    error.statusCode = 423;
-    throw error;
+  // 1. Check account lockout against authoritative MySQL server time
+  if (user.locked_until) {
+    const remainingSeconds = Number(user.lockout_remaining_seconds || 0);
+    if (remainingSeconds > 0) {
+      const remainingMinutes = Math.max(1, Math.ceil(remainingSeconds / 60));
+      const error = new Error(`Account is temporarily locked due to multiple failed login attempts. Try again in ${remainingMinutes} minute(s).`);
+      error.statusCode = 423;
+      throw error;
+    }
+
+    // Lockout window has expired — reset counter and clear expired lock before password check
+    await pool.execute(
+      'UPDATE useraccount SET failed_login_attempts = 0, locked_until = NULL, updated_at = NOW() WHERE user_id = ?',
+      [user.user_id]
+    );
+    await logAuditEvent({
+      userId: user.user_id,
+      actionType: 'ACCOUNT_LOCKOUT_EXPIRED',
+      ipAddress,
+      userAgent,
+      details: { username: user.username, previousFailedAttempts: user.failed_login_attempts, previousLockedUntil: user.locked_until }
+    });
+    user.failed_login_attempts = 0;
+    user.locked_until = null;
   }
 
   // 2. Check staff employment status
@@ -118,27 +138,40 @@ async function authenticateUser({ username, password, portalType, designation, i
   const isPasswordValid = await verifyPassword(user.password_hash, password);
 
   if (!isPasswordValid) {
-    const newFailedAttempts = user.failed_login_attempts + 1;
-    let lockTime = null;
+    const newFailedAttempts = Number(user.failed_login_attempts || 0) + 1;
+    const shouldLock = newFailedAttempts >= MAX_LOGIN_ATTEMPTS;
 
-    if (newFailedAttempts >= MAX_LOGIN_ATTEMPTS) {
-      lockTime = new Date(Date.now() + LOCKOUT_DURATION_MINUTES * 60 * 1000);
+    if (shouldLock) {
+      await pool.execute(
+        'UPDATE useraccount SET failed_login_attempts = ?, locked_until = DATE_ADD(NOW(), INTERVAL ? MINUTE), updated_at = NOW() WHERE user_id = ?',
+        [newFailedAttempts, LOCKOUT_DURATION_MINUTES, user.user_id]
+      );
+    } else {
+      await pool.execute(
+        'UPDATE useraccount SET failed_login_attempts = ?, locked_until = NULL, updated_at = NOW() WHERE user_id = ?',
+        [newFailedAttempts, user.user_id]
+      );
     }
-
-    await pool.execute(
-      'UPDATE useraccount SET failed_login_attempts = ?, locked_until = ? WHERE user_id = ?',
-      [newFailedAttempts, lockTime, user.user_id]
-    );
 
     await logAuditEvent({
       userId: user.user_id,
       actionType: 'LOGIN_FAILED_BAD_PASSWORD',
       ipAddress,
       userAgent,
-      details: { attempts: newFailedAttempts, locked: Boolean(lockTime) }
+      details: { attempts: newFailedAttempts, locked: shouldLock }
     });
 
-    const error = new Error(lockTime 
+    if (shouldLock) {
+      await logAuditEvent({
+        userId: user.user_id,
+        actionType: 'ACCOUNT_LOCKED',
+        ipAddress,
+        userAgent,
+        details: { username: user.username, failedAttempts: newFailedAttempts, lockoutMinutes: LOCKOUT_DURATION_MINUTES }
+      });
+    }
+
+    const error = new Error(shouldLock
       ? `Too many failed attempts. Account locked for ${LOCKOUT_DURATION_MINUTES} minutes.`
       : 'Invalid username or password.'
     );
@@ -340,6 +373,7 @@ async function verifyMfaChallenge({ code, isRecoveryCode = false, ipAddress, use
     `SELECT u.user_id, u.staff_id, u.username, u.role, u.account_status,
             u.two_factor_enabled, u.two_factor_secret_encrypted,
             u.failed_login_attempts, u.locked_until,
+            TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS lockout_remaining_seconds,
             s.full_name, s.staff_number, s.prison_id, s.status AS employment_status
      FROM useraccount u
      JOIN staff s ON u.staff_id = s.staff_id
@@ -372,8 +406,8 @@ async function verifyMfaChallenge({ code, isRecoveryCode = false, ipAddress, use
     throw error;
   }
 
-  // Re-verify lockout
-  if (currentUser.locked_until && new Date(currentUser.locked_until) > new Date()) {
+  // Re-verify lockout using authoritative DB clock
+  if (currentUser.locked_until && Number(currentUser.lockout_remaining_seconds || 0) > 0) {
     delete session.mfaChallenge;
     const error = new Error('Account is temporarily locked.');
     error.statusCode = 423;

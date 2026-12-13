@@ -107,6 +107,9 @@ axiosClient.interceptors.response.use(
       enrichedError.requestId = data?.requestId;
       return Promise.reject(enrichedError);
     }
+    if (axios.isCancel(error) || error.code === 'ERR_CANCELED' || error.name === 'CanceledError' || error.name === 'AbortError') {
+      return Promise.reject(error);
+    }
     if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
       return Promise.reject(new Error('Request timed out. Please verify your connection and try again.'));
     }

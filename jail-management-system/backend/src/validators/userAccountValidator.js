@@ -13,7 +13,12 @@ const updateUserRoleSchema = z.object({
 
 const updateUserStatusSchema = z.object({
   account_status: z.enum(Object.values(ACCOUNT_STATUS)).optional(),
-  unlock: z.boolean().optional()
+  unlock: z.boolean().optional(),
+  reason: z.string().trim().max(255).optional()
+});
+
+const unlockAccountSchema = z.object({
+  reason: z.string().trim().max(255).optional()
 });
 
 const updateUserAccountSchema = z.object({
@@ -25,5 +30,6 @@ module.exports = {
   createUserAccountSchema,
   updateUserRoleSchema,
   updateUserStatusSchema,
+  unlockAccountSchema,
   updateUserAccountSchema
 };

@@ -2,21 +2,30 @@
 
 const rehabilitationService = require('../services/rehabilitationService');
 const pool = require('../config/database');
+const AppError = require('../utils/AppError');
 
-// Helper to get staffId and prisonId from session user
+// Resolve authoritative staffId and prisonId strictly from authenticated account -> staff record
 async function getStaffContext(req) {
   const user = req.session?.authenticatedUser || req.user || {};
+  const userId = user.userId || user.user_id || null;
   const staffId = user.staffId || user.staff_id;
   if (!staffId) {
-    throw new Error('User has no associated staff profile.');
+    throw AppError.forbidden('User has no associated staff profile.');
   }
 
-  let prisonId = user.prisonId || user.prison_id;
+  const [rows] = await pool.query('SELECT prison_id FROM staff WHERE staff_id = ?', [staffId]);
+  const prisonId = rows.length ? rows[0].prison_id : null;
   if (!prisonId) {
-    const [rows] = await pool.query('SELECT prison_id FROM staff WHERE staff_id = ?', [staffId]);
-    prisonId = rows.length ? rows[0].prison_id : 1;
+    throw AppError.forbidden('Rehabilitation officer is not assigned to an active prison facility.');
   }
-  return { staffId, prisonId };
+
+  return {
+    userId,
+    staffId,
+    prisonId,
+    ipAddress: req.ip || null,
+    userAgent: req.get('user-agent') || null
+  };
 }
 
 exports.getOverview = async (req, res, next) => {
@@ -53,7 +62,8 @@ exports.getInmates = async (req, res, next) => {
   try {
     const { prisonId } = await getStaffContext(req);
     const search = req.query.search || '';
-    const inmates = await rehabilitationService.getInmatesList(prisonId, search);
+    const limit = req.query.limit || 250;
+    const inmates = await rehabilitationService.getInmatesList(prisonId, search, limit);
     return res.json({ success: true, data: inmates });
   } catch (err) {
     next(err);
@@ -143,11 +153,16 @@ exports.getProgrammeById = async (req, res, next) => {
 
 exports.createProgramme = async (req, res, next) => {
   try {
-    const { staffId, prisonId } = await getStaffContext(req);
+    const { userId, staffId, prisonId, ipAddress, userAgent } = await getStaffContext(req);
     if (!req.body.program_name) {
       return res.status(400).json({ success: false, message: 'Programme name is required.' });
     }
-    const programme = await rehabilitationService.createProgramme(req.body, staffId, prisonId);
+    const programme = await rehabilitationService.createProgramme(
+      req.body,
+      staffId,
+      prisonId,
+      { userId, ipAddress, userAgent }
+    );
     return res.status(201).json({ success: true, message: 'Programme created successfully.', data: programme });
   } catch (err) {
     next(err);
@@ -156,9 +171,35 @@ exports.createProgramme = async (req, res, next) => {
 
 exports.updateProgramme = async (req, res, next) => {
   try {
-    const { staffId, prisonId } = await getStaffContext(req);
-    const programme = await rehabilitationService.updateProgramme(req.params.id, req.body, staffId, prisonId);
+    const { userId, staffId, prisonId, ipAddress, userAgent } = await getStaffContext(req);
+    const programme = await rehabilitationService.updateProgramme(
+      req.params.id,
+      req.body,
+      staffId,
+      prisonId,
+      { userId, ipAddress, userAgent }
+    );
     return res.json({ success: true, message: 'Programme updated successfully.', data: programme });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.updateProgrammeStatus = async (req, res, next) => {
+  try {
+    const { userId, staffId, prisonId, ipAddress, userAgent } = await getStaffContext(req);
+    const { status } = req.body || {};
+    if (!status) {
+      return res.status(400).json({ success: false, message: 'Programme status is required.' });
+    }
+    const programme = await rehabilitationService.updateProgrammeStatus(
+      req.params.id,
+      status,
+      staffId,
+      prisonId,
+      { userId, ipAddress, userAgent }
+    );
+    return res.json({ success: true, message: `Programme status updated to ${programme.status}.`, data: programme });
   } catch (err) {
     next(err);
   }
@@ -168,11 +209,14 @@ exports.updateProgramme = async (req, res, next) => {
 exports.listEnrollments = async (req, res, next) => {
   try {
     const { prisonId } = await getStaffContext(req);
-    const { programId, status, page, limit } = req.query;
+    const { search, programId, status, startDate, endDate, page, limit } = req.query;
     const result = await rehabilitationService.listEnrollments({
       prisonId,
+      search,
       programId,
       status,
+      startDate,
+      endDate,
       page,
       limit
     });
@@ -182,13 +226,28 @@ exports.listEnrollments = async (req, res, next) => {
   }
 };
 
+exports.getEnrollmentById = async (req, res, next) => {
+  try {
+    const { prisonId } = await getStaffContext(req);
+    const enrollment = await rehabilitationService.getEnrollmentById(req.params.id, prisonId);
+    return res.json({ success: true, data: enrollment });
+  } catch (err) {
+    next(err);
+  }
+};
+
 exports.enrollPrisoner = async (req, res, next) => {
   try {
-    const { staffId, prisonId } = await getStaffContext(req);
+    const { userId, staffId, prisonId, ipAddress, userAgent } = await getStaffContext(req);
     if (!req.body.program_id || !req.body.inmate_id) {
       return res.status(400).json({ success: false, message: 'Program ID and Inmate ID are required.' });
     }
-    const enrollment = await rehabilitationService.enrollPrisoner(req.body, staffId, prisonId);
+    const enrollment = await rehabilitationService.enrollPrisoner(
+      req.body,
+      staffId,
+      prisonId,
+      { userId, ipAddress, userAgent }
+    );
     return res.status(201).json({ success: true, message: 'Prisoner enrolled successfully.', data: enrollment });
   } catch (err) {
     next(err);
@@ -197,8 +256,14 @@ exports.enrollPrisoner = async (req, res, next) => {
 
 exports.updateEnrollment = async (req, res, next) => {
   try {
-    const { staffId, prisonId } = await getStaffContext(req);
-    const enrollment = await rehabilitationService.updateEnrollment(req.params.id, req.body, staffId, prisonId);
+    const { userId, staffId, prisonId, ipAddress, userAgent } = await getStaffContext(req);
+    const enrollment = await rehabilitationService.updateEnrollment(
+      req.params.id,
+      req.body,
+      staffId,
+      prisonId,
+      { userId, ipAddress, userAgent }
+    );
     return res.json({ success: true, message: 'Enrollment updated successfully.', data: enrollment });
   } catch (err) {
     next(err);
@@ -377,10 +442,12 @@ exports.updateReintegration = async (req, res, next) => {
 exports.getReports = async (req, res, next) => {
   try {
     const { prisonId } = await getStaffContext(req);
-    const { reportType, startDate, endDate } = req.query;
+    const { reportType, programId, status, startDate, endDate } = req.query;
     const reports = await rehabilitationService.getRehabilitationReports({
       prisonId,
       reportType,
+      programId,
+      status,
       startDate,
       endDate
     });

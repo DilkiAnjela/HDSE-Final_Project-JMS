@@ -2,11 +2,21 @@
 
 const express = require('express');
 const router = express.Router();
+const { z } = require('zod');
 const medicalController = require('../controllers/medicalController');
 const { isAuthenticated } = require('../middleware/authenticate');
 const { requireRole } = require('../middleware/authorize');
 const { validateParams, validateQuery } = require('../middleware/validate');
 const { idParamSchema, paginationQuerySchema } = require('../validators/commonValidator');
+
+const medicalRecordsQuerySchema = paginationQuerySchema.extend({
+  bloodGroup: z.string().max(10).optional(),
+  attentionOnly: z.string().max(10).optional()
+});
+
+const inmateIdParamSchema = z.object({
+  inmateId: z.string().trim().min(1).max(30).regex(/^[A-Za-z0-9_-]+$/, 'Invalid Inmate ID')
+});
 
 // Enforce authentication & Medical Officer role for all medical endpoints
 router.use(isAuthenticated);
@@ -19,17 +29,18 @@ router.get('/profile', medicalController.getProfile);
 router.get('/inmates', medicalController.getInmates);
 
 // Prisoner Medical Records
-router.get('/records', validateQuery(paginationQuerySchema), medicalController.listMedicalRecords);
+router.get('/records', validateQuery(medicalRecordsQuerySchema), medicalController.listMedicalRecords);
 router.get('/records/:id', validateParams(idParamSchema), medicalController.getMedicalRecord);
 router.post('/records', medicalController.createMedicalRecord);
 router.put('/records/:id', validateParams(idParamSchema), medicalController.updateMedicalRecord);
+router.patch('/records/:id/status', validateParams(idParamSchema), medicalController.updateMedicalRecordStatus);
 
 // Health Assessments
 router.get('/assessments', validateQuery(paginationQuerySchema), medicalController.listAssessments);
 router.post('/assessments', medicalController.createAssessment);
 
 // Inmate Chronological Medical History
-router.get('/history/:inmateId', medicalController.getInmateMedicalHistory);
+router.get('/history/:inmateId', validateParams(inmateIdParamSchema), medicalController.getInmateMedicalHistory);
 
 // Appointments
 router.get('/appointments', validateQuery(paginationQuerySchema), medicalController.listAppointments);

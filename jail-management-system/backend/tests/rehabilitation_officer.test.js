@@ -148,8 +148,12 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       const staffIds = staffRows.map(r => r.staff_id);
       if (staffIds.length > 0) {
         const placeholders = staffIds.map(() => '?').join(',');
-        await pool.query(`DELETE FROM programenrollment WHERE enrolled_by IN (${placeholders})`, staffIds);
+        await pool.query(
+          `DELETE FROM programenrollment WHERE program_id IN (SELECT program_id FROM rehabilitationprogram WHERE assigned_officer_id IN (${placeholders}))`,
+          staffIds
+        );
         await pool.query(`DELETE FROM rehabilitationprogram WHERE assigned_officer_id IN (${placeholders})`, staffIds);
+        await pool.query(`DELETE FROM reports WHERE staff_id IN (${placeholders}) OR user_account_id IN (SELECT user_id FROM useraccount WHERE staff_id IN (${placeholders}))`, [...staffIds, ...staffIds]);
         await pool.query(`DELETE FROM audit_logs WHERE user_id IN (SELECT user_id FROM useraccount WHERE staff_id IN (${placeholders}))`, staffIds);
         await pool.query(`DELETE FROM account_activation_tokens WHERE user_id IN (SELECT user_id FROM useraccount WHERE staff_id IN (${placeholders}))`, staffIds);
         await pool.query(`DELETE FROM mfa_recovery_codes WHERE user_id IN (SELECT user_id FROM useraccount WHERE staff_id IN (${placeholders}))`, staffIds);
@@ -312,8 +316,8 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       const medRes = await rehClient.get('/api/medical/records');
       assert.strictEqual(medRes.status, 403);
 
-      const legalRes = await rehClient.get('/api/legal/cases');
-      assert.strictEqual(legalRes.status, 403);
+      const adminStaffRes = await rehClient.get('/api/staff');
+      assert.strictEqual(adminStaffRes.status, 403);
     });
 
     await t.test('6. Verify 8 Real Database Rehabilitation Statistics', async () => {
@@ -332,31 +336,38 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       assert.ok(typeof stats.reintegrationPlansInProgress === 'number');
     });
 
-    await t.test('7. Verify Rehabilitation Overview & Inmate List Lookup', async () => {
+    await t.test('7. Verify Rehabilitation Overview & Searchable Inmate Lookup', async () => {
       const ovRes = await rehClient.get('/api/rehabilitation/overview');
       assert.strictEqual(ovRes.status, 200);
       assert.ok(ovRes.data.data.profile);
       assert.ok(Array.isArray(ovRes.data.data.todayCounselling));
       assert.ok(Array.isArray(ovRes.data.data.activeProgrammesList));
+      assert.ok(Array.isArray(ovRes.data.data.recentEnrollments));
+      assert.ok(Array.isArray(ovRes.data.data.participationBreakdown));
 
       const inmatesRes = await rehClient.get('/api/rehabilitation/inmates');
       assert.strictEqual(inmatesRes.status, 200);
       assert.ok(Array.isArray(inmatesRes.data.data));
-    });
+      assert.ok(inmatesRes.data.data.length >= 1);
+      assert.ok(inmatesRes.data.data[0].prison_name);
 
-    let createdProfileId;
+      const searchInmRes = await rehClient.get(`/api/rehabilitation/inmates?search=${encodeURIComponent(inmatesRes.data.data[0].inmate_number)}`);
+      assert.strictEqual(searchInmRes.status, 200);
+      assert.ok(searchInmRes.data.data.some((i) => i.inmate_id === inmatesRes.data.data[0].inmate_id));
+    });
 
     await t.test('8. Prisoner Rehabilitation Profiles CRUD (Safely Removed)', { skip: 'Entity rehab_profile removed per prompt' }, async () => {});
 
     let createdProgramId;
 
-    await t.test('9. Rehabilitation Programmes CRUD', async () => {
+    await t.test('9. Rehabilitation Programmes CRUD, Filters & Status Rules', async () => {
       const createRes = await rehClient.post('/api/rehabilitation/programmes', {
         program_name: 'Advanced Carpentry Workshop 2026',
         program_type: 'VOCATIONAL',
         description: 'Hands-on carpentry and furniture craftsmanship training.',
         objectives: 'NVQ Level 3 accreditation.',
         start_date: '2026-02-01',
+        end_date: '',
         duration: '6 Months',
         location: 'Carpentry Workshop 2',
         capacity: 15,
@@ -366,20 +377,26 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       createdProgramId = createRes.data.data.program_id;
       assert.ok(createdProgramId);
 
-      const listRes = await rehClient.get('/api/rehabilitation/programmes');
+      const detailRes = await rehClient.get(`/api/rehabilitation/programmes/${createdProgramId}`);
+      assert.strictEqual(detailRes.status, 200);
+      assert.strictEqual(detailRes.data.data.program_id, createdProgramId);
+
+      const listRes = await rehClient.get('/api/rehabilitation/programmes?category=VOCATIONAL&status=ACTIVE');
       assert.strictEqual(listRes.status, 200);
-      assert.ok(listRes.data.data.length > 0);
+      assert.ok(listRes.data.data.some((p) => p.program_id === createdProgramId));
 
       const updateRes = await rehClient.put(`/api/rehabilitation/programmes/${createdProgramId}`, {
-        capacity: 20
+        capacity: 20,
+        end_date: ''
       });
       assert.strictEqual(updateRes.status, 200);
       assert.strictEqual(updateRes.data.data.capacity, 20);
+      assert.strictEqual(updateRes.data.data.end_date, null);
     });
 
     let createdEnrollmentId;
 
-    await t.test('10. Programme Enrollments', async () => {
+    await t.test('10. Programme Enrolments CRUD, Duplicate Prevention & Status Lifecycle', async () => {
       const enrollRes = await rehClient.post('/api/rehabilitation/enrollments', {
         program_id: createdProgramId,
         inmate_id: testInmateId,
@@ -390,20 +407,41 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
       });
       assert.strictEqual(enrollRes.status, 201);
       createdEnrollmentId = enrollRes.data.data.enrollment_id;
+      assert.ok(createdEnrollmentId.startsWith('REN'));
+
+      // Prevent duplicate active enrolment in same programme
+      const dupEnrollRes = await rehClient.post('/api/rehabilitation/enrollments', {
+        program_id: createdProgramId,
+        inmate_id: testInmateId
+      });
+      assert.strictEqual(dupEnrollRes.status, 409);
+
+      // Prevent deactivating programme while active enrolments exist
+      const blockedDeact = await rehClient.patch(`/api/rehabilitation/programmes/${createdProgramId}/status`, {
+        status: 'INACTIVE'
+      });
+      assert.strictEqual(blockedDeact.status, 409);
 
       const listRes = await rehClient.get(`/api/rehabilitation/enrollments?programId=${createdProgramId}`);
       assert.strictEqual(listRes.status, 200);
-      assert.ok(listRes.data.data.length > 0);
+      assert.ok(listRes.data.data.some((e) => e.enrollment_id === createdEnrollmentId));
 
+      const detailRes = await rehClient.get(`/api/rehabilitation/enrollments/${createdEnrollmentId}`);
+      assert.strictEqual(detailRes.status, 200);
+      assert.strictEqual(detailRes.data.data.enrollment_id, createdEnrollmentId);
+
+      // Update progress & complete enrolment (auto-populates completion_date)
       const updateRes = await rehClient.put(`/api/rehabilitation/enrollments/${createdEnrollmentId}`, {
         attendance: '95%',
-        overall_progress: 'Excellent'
+        overall_progress: 'Excellent',
+        skills_acquired: 'Basic Joinery & Tool Safety',
+        completion_status: 'COMPLETED'
       });
       assert.strictEqual(updateRes.status, 200);
       assert.strictEqual(updateRes.data.data.overall_progress, 'Excellent');
+      assert.strictEqual(updateRes.data.data.completion_status, 'COMPLETED');
+      assert.ok(updateRes.data.data.completion_date);
     });
-
-    let createdSessionId;
 
     await t.test('11. Counselling Management (Safely Removed)', { skip: 'Entity rehab_counselling_session removed per prompt' }, async () => {});
 
@@ -418,23 +456,41 @@ test('Rehabilitation Officer Lifecycle & Operations Integration Test Suite', asy
 
       const progress = progRes.data.data;
       assert.ok(progress.inmate);
+      assert.ok(progress.summary);
+      assert.ok(progress.summary.completedEnrollments >= 1);
       assert.ok(Array.isArray(progress.enrollments));
     });
 
     await t.test('15. Reintegration Planning CRUD (Safely Removed)', { skip: 'Entity rehab_reintegration_plan removed per prompt' }, async () => {});
 
-    await t.test('16. Rehabilitation Reports Generation', async () => {
+    await t.test('16. Rehabilitation Reports Generation & Shared Report Catalog', async () => {
       const progReport = await rehClient.get('/api/rehabilitation/reports?reportType=PROGRAMMES');
       assert.strictEqual(progReport.status, 200);
       assert.strictEqual(progReport.data.data.reportType, 'PROGRAMMES');
+      assert.ok(Array.isArray(progReport.data.data.data));
 
-      const counselReport = await rehClient.get('/api/rehabilitation/reports?reportType=COUNSELLING');
-      assert.strictEqual(counselReport.status, 200);
-      assert.strictEqual(counselReport.data.data.reportType, 'COUNSELLING');
+      const enrReport = await rehClient.get('/api/rehabilitation/reports?reportType=ENROLMENTS');
+      assert.strictEqual(enrReport.status, 200);
+      assert.ok(enrReport.data.data.data.length >= 1);
+
+      const compReport = await rehClient.get('/api/rehabilitation/reports?reportType=COMPLETIONS');
+      assert.strictEqual(compReport.status, 200);
+      assert.ok(compReport.data.data.data.length >= 1);
 
       const workloadReport = await rehClient.get('/api/rehabilitation/reports?reportType=WORKLOAD');
       assert.strictEqual(workloadReport.status, 200);
       assert.ok(workloadReport.data.data.summary);
+
+      const sharedRep = await rehClient.post('/api/reports/generate', {
+        reportType: 'PROGRAMME_LIST',
+        dateFrom: '2026-01-01',
+        dateTo: '2026-12-31',
+        fileType: 'PDF'
+      });
+      assert.strictEqual(sharedRep.status, 201);
+      assert.strictEqual(sharedRep.data.success, true);
+      assert.ok(sharedRep.data.data.reportId);
+      assert.ok(Array.isArray(sharedRep.data.data.rows));
     });
 
     await t.test('17. Notifications Management', async () => {

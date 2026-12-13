@@ -22,6 +22,9 @@ export const userAccountApi = {
   updateStatus: (id, data) =>
     axiosClient.patch(`/useraccounts/${id}/status`, data),
 
+  unlockAccount: (id, reason = '') =>
+    axiosClient.post(`/useraccounts/${id}/unlock`, reason ? { reason } : {}),
+
   resendActivation: (id) =>
     axiosClient.post(`/useraccounts/${id}/resend-activation`),
 

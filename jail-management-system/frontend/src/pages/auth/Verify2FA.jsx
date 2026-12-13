@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { ShieldCheck, AlertCircle } from 'lucide-react';
@@ -8,6 +8,7 @@ export default function Verify2FA() {
   const [useRecovery, setUseRecovery] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
   const { verifyMfa, mfaChallenge, checkChallengeStatus } = useAuth();
   const [checkingChallenge, setCheckingChallenge] = useState(!mfaChallenge);
   const navigate = useNavigate();
@@ -42,6 +43,8 @@ export default function Verify2FA() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || loading) return;
+    submittingRef.current = true;
     setError('');
     setLoading(true);
     try {
@@ -52,6 +55,7 @@ export default function Verify2FA() {
     } catch (err) {
       setError(err.message || 'Verification failed.');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };

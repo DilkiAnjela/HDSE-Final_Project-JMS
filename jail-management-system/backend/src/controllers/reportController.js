@@ -5,12 +5,21 @@ const AppError = require('../utils/AppError');
 const { successResponse } = require('../utils/responseUtils');
 const { logAuditEvent } = require('../services/auditService');
 const reportService = require('../services/reportService');
-const path = require('path');
 const fs = require('fs');
+
+function sendReportAsset(res, asset, inline = false) {
+  const disposition = inline ? 'inline' : 'attachment';
+  res.setHeader('Content-Disposition', `${disposition}; filename="${asset.fileName}"`);
+  res.setHeader('Content-Type', asset.contentType);
+
+  if (asset.buffer) {
+    return res.send(asset.buffer);
+  }
+  return fs.createReadStream(asset.filePath).pipe(res);
+}
 
 /**
  * GET /api/reports/types
- * Returns the report catalog filtered by the authenticated user's role.
  */
 const getReportTypes = asyncHandler(async (req, res) => {
   const user = req.session.authenticatedUser;
@@ -24,36 +33,59 @@ const getReportTypes = asyncHandler(async (req, res) => {
 });
 
 /**
+ * GET /api/reports/inmates
+ */
+const getReportInmates = asyncHandler(async (req, res) => {
+  const user = req.session.authenticatedUser;
+  const catalog = reportService.getReportTypesForRole(user.role);
+  if (!catalog) {
+    throw AppError.forbidden('Your role does not have report generation privileges.');
+  }
+
+  const { search = '', prisonId = null, limit = 200 } = req.query;
+  const inmates = await reportService.getInmatesForReport(user, { search, prisonId: prisonId || null, limit });
+  return successResponse(res, 'Report inmates retrieved successfully.', { inmates });
+});
+
+/**
  * POST /api/reports/generate
- * Generates a report (PDF, XLSX, or CSV) and returns metadata + preview data.
  */
 const generateReport = asyncHandler(async (req, res) => {
   const user = req.session.authenticatedUser;
-  const { reportType, dateFrom, dateTo, fileType } = req.body;
-
-  if (!reportType) {
-    throw AppError.badRequest('Report type is required.');
-  }
-
-  const validFileTypes = ['PDF', 'XLSX', 'CSV'];
-  const normalizedFileType = (fileType || 'PDF').toUpperCase();
-  if (!validFileTypes.includes(normalizedFileType)) {
-    throw AppError.badRequest('Invalid file type. Must be PDF, XLSX, or CSV.');
-  }
-
-  // Validate date format if provided
-  if (dateFrom && isNaN(Date.parse(dateFrom))) {
-    throw AppError.badRequest('Invalid date format for dateFrom.');
-  }
-  if (dateTo && isNaN(Date.parse(dateTo))) {
-    throw AppError.badRequest('Invalid date format for dateTo.');
-  }
+  const {
+    reportType,
+    dateFrom,
+    dateTo,
+    prisonId,
+    inmateId,
+    medicalRecordId,
+    bloodGroup,
+    medicalCondition,
+    programId,
+    enrollmentId,
+    programType,
+    enrollmentStatus,
+    completionStatus,
+    subType,
+    fileType
+  } = req.body;
 
   const result = await reportService.generateReport({
     reportType,
     dateFrom: dateFrom || null,
     dateTo: dateTo || null,
-    fileType: normalizedFileType,
+    prisonId: prisonId || null,
+    inmateId: inmateId || null,
+    medicalRecordId: medicalRecordId || null,
+    bloodGroup: bloodGroup || null,
+    medicalCondition: medicalCondition || null,
+    programId: programId || null,
+    enrollmentId: enrollmentId || null,
+    programType: programType || null,
+    enrollmentStatus: enrollmentStatus || null,
+    completionStatus: completionStatus || null,
+    subType: subType || null,
+    fileType: (fileType || 'PDF').toUpperCase(),
     authUser: user,
     ipAddress: req.ip,
     userAgent: req.headers['user-agent']
@@ -64,13 +96,11 @@ const generateReport = asyncHandler(async (req, res) => {
 
 /**
  * GET /api/reports
- * Lists the report history for the authenticated user's role.
  */
 const getReportHistory = asyncHandler(async (req, res) => {
   const user = req.session.authenticatedUser;
-  const { page, limit, reportType, status } = req.query;
+  const { page, limit, search, reportType, status, dateFrom, dateTo, generatedBy } = req.query;
 
-  // Resolve prison scope
   let prisonId = null;
   if (user.role !== 'SYSTEM_ADMIN' && user.staffId) {
     const pool = require('../config/database');
@@ -81,11 +111,14 @@ const getReportHistory = asyncHandler(async (req, res) => {
   const result = await reportService.listReports({
     role: user.role,
     prisonId,
-    userId: user.userId,
     page: page || 1,
     limit: limit || 15,
+    search: search || null,
     reportType: reportType || null,
-    status: status || null
+    status: status || null,
+    dateFrom: dateFrom || null,
+    dateTo: dateTo || null,
+    generatedBy: generatedBy || null
   });
 
   return successResponse(res, 'Report history retrieved successfully.', result);
@@ -93,17 +126,13 @@ const getReportHistory = asyncHandler(async (req, res) => {
 
 /**
  * GET /api/reports/:reportId
- * Returns full metadata for a single report.
+ * Returns the stored historical report snapshot & metadata (never uses Number(reportId))
  */
 const getReportById = asyncHandler(async (req, res) => {
   const user = req.session.authenticatedUser;
   const { reportId } = req.params;
 
-  if (!reportId || isNaN(reportId)) {
-    throw AppError.badRequest('Valid report ID is required.');
-  }
-
-  const report = await reportService.getReportById(Number(reportId), user);
+  const report = await reportService.getReportViewData(reportId, user);
   if (!report) {
     throw AppError.notFound('Report not found or access denied.');
   }
@@ -112,97 +141,93 @@ const getReportById = asyncHandler(async (req, res) => {
 });
 
 /**
+ * GET /api/reports/:reportId/download?format=PDF|XLSX|CSV
+ */
+const downloadReport = asyncHandler(async (req, res) => {
+  const user = req.session.authenticatedUser;
+  const { reportId } = req.params;
+  const requestedFormat = req.query.format || null;
+
+  const asset = await reportService.getReportDownloadAsset(reportId, requestedFormat, user);
+
+  await logAuditEvent({
+    userId: user.userId,
+    actionType: `REPORT_DOWNLOAD_${requestedFormat ? String(requestedFormat).toUpperCase() : asset.report.file_type || 'PDF'}`,
+    ipAddress: req.ip,
+    userAgent: req.headers['user-agent'],
+    details: { reportId: asset.report.report_id, reportType: asset.report.report_type, fileName: asset.fileName }
+  });
+
+  return sendReportAsset(res, asset, false);
+});
+
+/**
  * GET /api/reports/:reportId/download/pdf
- * Streams the PDF file to the client.
  */
 const downloadPdf = asyncHandler(async (req, res) => {
   const user = req.session.authenticatedUser;
   const { reportId } = req.params;
 
-  const report = await reportService.getReportById(Number(reportId), user);
-  if (!report) throw AppError.notFound('Report not found or access denied.');
-  if (report.status !== 'COMPLETED') throw AppError.badRequest('Report is not ready for download.');
-  if (!report.file_name) throw AppError.notFound('Report file not available.');
-
-  const filePath = reportService.getReportFilePath(report.file_name);
+  const asset = await reportService.getReportDownloadAsset(reportId, 'PDF', user);
 
   await logAuditEvent({
     userId: user.userId,
     actionType: 'REPORT_DOWNLOAD_PDF',
     ipAddress: req.ip,
     userAgent: req.headers['user-agent'],
-    details: { reportId: report.report_id, reportType: report.report_type }
+    details: { reportId: asset.report.report_id, reportType: asset.report.report_type }
   });
 
-  const displayName = `${report.report_type}_${report.report_id}.pdf`;
-  res.setHeader('Content-Disposition', `attachment; filename="${displayName}"`);
-  res.setHeader('Content-Type', 'application/pdf');
-  fs.createReadStream(filePath).pipe(res);
+  return sendReportAsset(res, asset, false);
 });
 
 /**
  * GET /api/reports/:reportId/download/excel
- * Streams the XLSX file to the client.
  */
 const downloadExcel = asyncHandler(async (req, res) => {
   const user = req.session.authenticatedUser;
   const { reportId } = req.params;
 
-  const report = await reportService.getReportById(Number(reportId), user);
-  if (!report) throw AppError.notFound('Report not found or access denied.');
-  if (report.status !== 'COMPLETED') throw AppError.badRequest('Report is not ready for download.');
-  if (!report.file_name) throw AppError.notFound('Report file not available.');
-
-  const filePath = reportService.getReportFilePath(report.file_name);
+  const asset = await reportService.getReportDownloadAsset(reportId, 'XLSX', user);
 
   await logAuditEvent({
     userId: user.userId,
     actionType: 'REPORT_DOWNLOAD_EXCEL',
     ipAddress: req.ip,
     userAgent: req.headers['user-agent'],
-    details: { reportId: report.report_id, reportType: report.report_type }
+    details: { reportId: asset.report.report_id, reportType: asset.report.report_type }
   });
 
-  const displayName = `${report.report_type}_${report.report_id}.xlsx`;
-  res.setHeader('Content-Disposition', `attachment; filename="${displayName}"`);
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  fs.createReadStream(filePath).pipe(res);
+  return sendReportAsset(res, asset, false);
 });
 
 /**
  * GET /api/reports/:reportId/print
- * Serves PDF inline for browser print dialog.
  */
 const printReport = asyncHandler(async (req, res) => {
   const user = req.session.authenticatedUser;
   const { reportId } = req.params;
 
-  const report = await reportService.getReportById(Number(reportId), user);
-  if (!report) throw AppError.notFound('Report not found or access denied.');
-  if (report.status !== 'COMPLETED') throw AppError.badRequest('Report is not ready for printing.');
-  if (!report.file_name) throw AppError.notFound('Report file not available.');
-
-  // For print, we need a PDF file - use the existing one if it's PDF
-  const filePath = reportService.getReportFilePath(report.file_name);
+  const asset = await reportService.getReportDownloadAsset(reportId, 'PDF', user);
 
   await logAuditEvent({
     userId: user.userId,
     actionType: 'REPORT_PRINT',
     ipAddress: req.ip,
     userAgent: req.headers['user-agent'],
-    details: { reportId: report.report_id, reportType: report.report_type }
+    details: { reportId: asset.report.report_id, reportType: asset.report.report_type }
   });
 
-  res.setHeader('Content-Disposition', 'inline');
-  res.setHeader('Content-Type', 'application/pdf');
-  fs.createReadStream(filePath).pipe(res);
+  return sendReportAsset(res, asset, true);
 });
 
 module.exports = {
   getReportTypes,
+  getReportInmates,
   generateReport,
   getReportHistory,
   getReportById,
+  downloadReport,
   downloadPdf,
   downloadExcel,
   printReport

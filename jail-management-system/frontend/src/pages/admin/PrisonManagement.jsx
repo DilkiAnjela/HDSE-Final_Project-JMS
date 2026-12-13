@@ -172,13 +172,21 @@ export default function PrisonManagement() {
   }, [cellPrisonFilter, cellSearch, cellStatusFilter, cellSecurityFilter]);
 
   useEffect(() => {
-    fetchPrisons(1);
+    let mounted = true;
+    Promise.resolve().then(() => {
+      if (mounted) fetchPrisons(1);
+    });
+    return () => { mounted = false; };
   }, [fetchPrisons]);
 
   useEffect(() => {
+    let mounted = true;
     if (viewMode === 'cells') {
-      fetchCellsByPrison();
+      Promise.resolve().then(() => {
+        if (mounted) fetchCellsByPrison();
+      });
     }
+    return () => { mounted = false; };
   }, [viewMode, fetchCellsByPrison]);
 
   const handleOpenAdd = () => {

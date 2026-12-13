@@ -2,66 +2,50 @@ import axiosClient from './axiosClient';
 
 const REPORTS_BASE = '/reports';
 
-/**
- * Report API client for the Smart Jail Management System
- */
 const reportApi = {
-  /**
-   * Fetch available report types for the authenticated user's role
-   */
   getTypes() {
     return axiosClient.get(`${REPORTS_BASE}/types`);
   },
 
-  /**
-   * Generate a new report
-   * @param {Object} data - { reportType, dateFrom, dateTo, fileType }
-   */
+  getInmates(params = {}, config = {}) {
+    return axiosClient.get(`${REPORTS_BASE}/inmates`, { ...config, params });
+  },
+
   generate(data) {
     return axiosClient.post(`${REPORTS_BASE}/generate`, data);
   },
 
-  /**
-   * Fetch report history with optional filters and pagination
-   * @param {Object} params - { page, limit, reportType, status }
-   */
   getHistory(params = {}) {
     return axiosClient.get(REPORTS_BASE, { params });
   },
 
-  /**
-   * Fetch a single report's details
-   * @param {number} reportId
-   */
   getById(reportId) {
-    return axiosClient.get(`${REPORTS_BASE}/${reportId}`);
+    return axiosClient.get(`${REPORTS_BASE}/${encodeURIComponent(reportId)}`);
   },
 
   /**
-   * Get the download URL for PDF
-   * @param {number} reportId
+   * Authenticated Blob download for PDF, XLSX, or CSV
    */
+  downloadFile(reportId, format = null) {
+    return axiosClient.get(`${REPORTS_BASE}/${encodeURIComponent(reportId)}/download`, {
+      params: format ? { format } : {},
+      responseType: 'blob'
+    });
+  },
+
   getDownloadPdfUrl(reportId) {
     const baseURL = axiosClient.defaults.baseURL || '/api';
-    return `${baseURL}${REPORTS_BASE}/${reportId}/download/pdf`;
+    return `${baseURL}${REPORTS_BASE}/${encodeURIComponent(reportId)}/download/pdf`;
   },
 
-  /**
-   * Get the download URL for Excel
-   * @param {number} reportId
-   */
   getDownloadExcelUrl(reportId) {
     const baseURL = axiosClient.defaults.baseURL || '/api';
-    return `${baseURL}${REPORTS_BASE}/${reportId}/download/excel`;
+    return `${baseURL}${REPORTS_BASE}/${encodeURIComponent(reportId)}/download/excel`;
   },
 
-  /**
-   * Get the print URL (inline PDF for browser print)
-   * @param {number} reportId
-   */
   getPrintUrl(reportId) {
     const baseURL = axiosClient.defaults.baseURL || '/api';
-    return `${baseURL}${REPORTS_BASE}/${reportId}/print`;
+    return `${baseURL}${REPORTS_BASE}/${encodeURIComponent(reportId)}/print`;
   }
 };
 

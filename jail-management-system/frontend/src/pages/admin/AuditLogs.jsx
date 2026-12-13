@@ -39,7 +39,11 @@ export default function AuditLogs() {
   }, [search, actionType]);
 
   useEffect(() => {
-    fetchLogs(1);
+    let mounted = true;
+    Promise.resolve().then(() => {
+      if (mounted) fetchLogs(1);
+    });
+    return () => { mounted = false; };
   }, [fetchLogs]);
 
   return (

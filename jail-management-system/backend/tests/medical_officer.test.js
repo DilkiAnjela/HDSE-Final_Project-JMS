@@ -352,34 +352,86 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
     assert.strictEqual(profileRes.data.data.designation, 'Medical Officer');
   });
 
-  await t.test('9. Prisoner Medical Records CRUD Operations', async () => {
-    // List records
-    const listRes = await medClient.get('/api/medical/records');
+  await t.test('9. Inmate Selection API & Prisoner Medical Records CRUD + Archive Operations', async () => {
+    // 9a. Inmate selection list (real DB records + search filtering + prison scope)
+    const inmatesRes = await medClient.get('/api/medical/inmates');
+    assert.strictEqual(inmatesRes.status, 200);
+    assert.strictEqual(inmatesRes.data.success, true);
+    assert.ok(Array.isArray(inmatesRes.data.data));
+    assert.ok(inmatesRes.data.data.length >= 1, 'Facility inmates must load cleanly');
+    const firstInmate = inmatesRes.data.data[0];
+    assert.ok(firstInmate.inmate_id);
+    assert.ok(firstInmate.inmate_number);
+    assert.ok(firstInmate.full_name);
+    assert.ok(firstInmate.prison_name);
+
+    const searchInmRes = await medClient.get(`/api/medical/inmates?search=${encodeURIComponent(firstInmate.inmate_number)}`);
+    assert.strictEqual(searchInmRes.status, 200);
+    assert.ok(searchInmRes.data.data.some((i) => i.inmate_id === firstInmate.inmate_id));
+
+    // List records with pagination & filters
+    const listRes = await medClient.get('/api/medical/records?page=1&limit=10');
     assert.strictEqual(listRes.status, 200);
     assert.ok(listRes.data.data.length >= 4);
+    assert.ok(listRes.data.pagination);
 
-    // Create record
+    // Create record with empty optional next_checkup_date -> should succeed & save NULL cleanly
     const createRes = await medClient.post('/api/medical/records', {
       inmate_id: 'INM001',
       blood_group: 'O+',
       allergies: 'Latex, Codeine',
       medical_conditions: 'Mild Hypertension',
+      medical_history: 'No prior cardiac hospitalizations',
       diagnosis: 'Controlled hypertension, no target organ damage',
+      checkup_details: 'BP 128/80 mmHg, HR 72 bpm',
       treatment_details: 'Oral lifestyle and salt restriction',
+      current_medications: 'Amlodipine 5mg daily',
       status: 'ACTIVE',
       last_checkup_date: '2026-11-20',
-      next_checkup_date: '2026-12-20'
+      next_checkup_date: ''
     });
     assert.strictEqual(createRes.status, 201);
     createdRecordId = createRes.data.data.medical_record_id;
+    assert.ok(createdRecordId.startsWith('MED'));
 
-    // Update record
+    // Reject nonexistent or invalid inmate
+    const badInmateRes = await medClient.post('/api/medical/records', {
+      inmate_id: 'INM99999',
+      diagnosis: 'Should fail cleanly'
+    });
+    assert.strictEqual(badInmateRes.status, 404);
+
+    // View record details
+    const detailRes = await medClient.get(`/api/medical/records/${createdRecordId}`);
+    assert.strictEqual(detailRes.status, 200);
+    assert.strictEqual(detailRes.data.data.medical_record_id, createdRecordId);
+    assert.strictEqual(detailRes.data.data.inmate_id, 'INM001');
+    assert.ok(detailRes.data.data.prison_name);
+
+    // Update record including clearing next_checkup_date safely via ''
     const updateRes = await medClient.put(`/api/medical/records/${createdRecordId}`, {
       allergies: 'Latex, Codeine, Peanuts',
-      medical_notes: 'Patient advised to report any dizzy spells'
+      medical_notes: 'Patient advised to report any dizzy spells',
+      next_checkup_date: ''
     });
     assert.strictEqual(updateRes.status, 200);
     assert.ok(updateRes.data.data.allergies.includes('Peanuts'));
+    assert.strictEqual(updateRes.data.data.next_checkup_date, null);
+
+    // Archive & Reactivate (status-based safe deactivation)
+    const archiveRes = await medClient.patch(`/api/medical/records/${createdRecordId}/status`, {
+      status: 'ARCHIVED',
+      reason: 'E2E test archive check'
+    });
+    assert.strictEqual(archiveRes.status, 200);
+    assert.strictEqual(archiveRes.data.data.status, 'ARCHIVED');
+
+    const restoreRes = await medClient.patch(`/api/medical/records/${createdRecordId}/status`, {
+      status: 'ACTIVE',
+      reason: 'E2E test restore check'
+    });
+    assert.strictEqual(restoreRes.status, 200);
+    assert.strictEqual(restoreRes.data.data.status, 'ACTIVE');
   });
 
   await t.test('10. Health Assessments Operations (Safely Removed)', { skip: 'Entity medical_assessment removed per prompt' }, async () => {
@@ -392,8 +444,11 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.data.success, true);
     assert.ok(res.data.data.inmate);
+    assert.ok(Array.isArray(res.data.data.records));
+    assert.ok(res.data.data.records.length >= 1, 'Inmate medical records timeline must include saved records');
     assert.ok(Array.isArray(res.data.data.assessments));
     assert.ok(Array.isArray(res.data.data.treatments));
+    assert.ok(res.data.data.treatments.length >= 1, 'Documented treatment plans must appear in history treatments');
     assert.ok(Array.isArray(res.data.data.medications));
     assert.ok(Array.isArray(res.data.data.appointments));
     assert.ok(Array.isArray(res.data.data.emergencies));
@@ -416,6 +471,12 @@ test('Medical Officer Complete Integration and Clinical Lifecycle Suite', async 
     assert.strictEqual(res.data.success, true);
     assert.ok(res.data.data.summary);
     assert.ok(Array.isArray(res.data.data.data));
+    assert.ok(res.data.data.data.length >= 1, 'Clinical reports must return actual database rows');
+
+    const catalogRes = await medClient.get('/api/reports/types');
+    assert.strictEqual(catalogRes.status, 200);
+    assert.ok(Array.isArray(catalogRes.data.data.types));
+    assert.ok(catalogRes.data.data.types.some((tItem) => tItem.value === 'MEDICAL_RECORDS'));
   });
 
   await t.test('18. Medical Notifications & Mark Read (Safely Removed)', { skip: 'Entity medical_notifications removed per prompt' }, async () => {});

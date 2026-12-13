@@ -1,5 +1,7 @@
 const fs = require('fs');
 const officerService = require('../services/officerService');
+const visitorVisitService = require('../services/visitorVisitService');
+const transferService = require('../services/transferService');
 const pool = require('../config/database');
 
 /**
@@ -252,9 +254,26 @@ async function saveRollCall(req, res, next) {
  */
 async function getVisitors(req, res, next) {
   try {
-    const authUser = req.session.authenticatedUser;
-    const visitors = await officerService.listVisitors(authUser.staffId);
+    const q = req.validatedQuery || req.query || {};
+    const visitors = await visitorVisitService.listVisitors({
+      search: q.search,
+      status: q.status,
+      verificationStatus: q.verification_status,
+      identificationType: q.identification_type
+    });
     return res.status(200).json({ success: true, data: visitors });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/visitors/:id
+ */
+async function getVisitorById(req, res, next) {
+  try {
+    const visitor = await visitorVisitService.getVisitorById(req.params.id);
+    return res.status(200).json({ success: true, data: visitor });
   } catch (error) {
     next(error);
   }
@@ -269,8 +288,22 @@ async function registerVisitor(req, res, next) {
     const ipAddress = req.ip || req.socket.remoteAddress;
     const userAgent = req.headers['user-agent'];
 
-    const result = await officerService.registerVisitor({
-      visitData: req.body,
+    if (req.body.inmate_id) {
+      const result = await visitorVisitService.registerVisitorLegacyCombined({
+        visitData: req.body,
+        staffUser: authUser,
+        ipAddress,
+        userAgent
+      });
+      return res.status(201).json({
+        success: true,
+        message: 'Visitor pass issued and visit logged successfully.',
+        data: result
+      });
+    }
+
+    const visitor = await visitorVisitService.createVisitor({
+      visitorData: req.body,
       staffUser: authUser,
       ipAddress,
       userAgent
@@ -278,9 +311,285 @@ async function registerVisitor(req, res, next) {
 
     return res.status(201).json({
       success: true,
-      message: 'Visitor pass issued and visit logged successfully.',
-      data: result
+      message: 'Visitor registered successfully.',
+      data: visitor
     });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * PUT /api/officer/visitors/:id
+ */
+async function updateVisitor(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visitor = await visitorVisitService.updateVisitor({
+      visitorId: req.params.id,
+      updateData: req.body,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Visitor details updated successfully.',
+      data: visitor
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * PATCH /api/officer/visitors/:id/status
+ */
+async function updateVisitorStatus(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visitor = await visitorVisitService.updateVisitorStatus({
+      visitorId: req.params.id,
+      status: req.body.status,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Visitor status updated to ${visitor.status}.`,
+      data: visitor
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * PATCH /api/officer/visitors/:id/verification
+ */
+async function updateVisitorVerification(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visitor = await visitorVisitService.updateVisitorVerification({
+      visitorId: req.params.id,
+      verificationStatus: req.body.verification_status,
+      documentInspected: req.body.document_inspected,
+      detailsMatched: req.body.details_matched,
+      documentExpiryDate: req.body.document_expiry_date,
+      remarks: req.body.remarks,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Visitor verification updated to ${visitor.verification_status}.`,
+      data: visitor
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/visitors/:id/visits
+ */
+async function getVisitorVisits(req, res, next) {
+  try {
+    const visits = await visitorVisitService.getVisitorVisitHistory(req.params.id);
+    return res.status(200).json({ success: true, data: visits });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/visits/lookups
+ */
+async function getVisitLookups(req, res, next) {
+  try {
+    const data = await visitorVisitService.getVisitFormLookups();
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/visits
+ */
+async function getVisits(req, res, next) {
+  try {
+    const q = req.validatedQuery || req.query || {};
+    const visits = await visitorVisitService.listVisits({
+      search: q.search,
+      visitDate: q.visit_date,
+      prisonId: q.prison_id,
+      inmateId: q.inmate_id,
+      visitorId: q.visitor_id,
+      visitStatus: q.visit_status,
+      visitType: q.visit_type,
+      verificationStatus: q.verification_status
+    });
+    return res.status(200).json({ success: true, data: visits });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/visits/:id
+ */
+async function getVisitById(req, res, next) {
+  try {
+    const visit = await visitorVisitService.getVisitById(req.params.id);
+    return res.status(200).json({ success: true, data: visit });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * POST /api/officer/visits
+ */
+async function createVisit(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visit = await visitorVisitService.createVisit({
+      visitData: req.body,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(201).json({
+      success: true,
+      message: 'Visit booked and visitor pass generated successfully.',
+      data: visit
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * PUT /api/officer/visits/:id
+ */
+async function updateVisit(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visit = await visitorVisitService.updateVisit({
+      visitId: req.params.id,
+      updateData: req.body,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Visit details updated successfully.',
+      data: visit
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function approveVisit(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visit = await visitorVisitService.approveVisit({
+      visitId: req.params.id,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({ success: true, message: 'Visit approved.', data: visit });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function rejectVisit(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visit = await visitorVisitService.rejectVisit({
+      visitId: req.params.id,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({ success: true, message: 'Visit rejected.', data: visit });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function cancelVisit(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visit = await visitorVisitService.cancelVisit({
+      visitId: req.params.id,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({ success: true, message: 'Visit cancelled.', data: visit });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function checkInVisit(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visit = await visitorVisitService.checkInVisit({
+      visitId: req.params.id,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({ success: true, message: 'Visitor checked in successfully.', data: visit });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function checkOutVisit(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const visit = await visitorVisitService.checkOutVisit({
+      visitId: req.params.id,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({ success: true, message: 'Visitor checked out successfully.', data: visit });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getVisitorPass(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const passData = await visitorVisitService.getOrIssueVisitorPass({
+      visitId: req.params.id,
+      issueIfMissing: req.method === 'POST',
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({ success: true, data: passData });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getInmateVisits(req, res, next) {
+  try {
+    const visits = await visitorVisitService.getInmateVisitHistory(req.params.id);
+    return res.status(200).json({ success: true, data: visits });
   } catch (error) {
     next(error);
   }
@@ -326,13 +635,71 @@ async function createIncident(req, res, next) {
 }
 
 /**
+ * GET /api/officer/transfers/lookups
+ */
+async function getTransferLookups(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const data = await transferService.getTransferLookups(authUser.staffId);
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/transfers/statistics
+ */
+async function getTransferStatistics(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const data = await transferService.getTransferStatistics(authUser.staffId);
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * GET /api/officer/transfers
  */
 async function getTransfers(req, res, next) {
   try {
     const authUser = req.session.authenticatedUser;
-    const transfers = await officerService.listTransfers(authUser.staffId);
-    return res.status(200).json({ success: true, data: transfers });
+    const q = req.validatedQuery || req.query || {};
+    const result = await transferService.listTransfers({
+      staffId: authUser.staffId,
+      direction: q.direction,
+      search: q.search,
+      transferStatus: q.transfer_status,
+      priority: q.priority,
+      fromPrisonId: q.from_prison_id,
+      toPrisonId: q.to_prison_id,
+      requestDateFrom: q.request_date_from,
+      requestDateTo: q.request_date_to,
+      scheduledDateFrom: q.scheduled_date_from,
+      scheduledDateTo: q.scheduled_date_to,
+      page: q.page,
+      limit: q.limit
+    });
+    return res.status(200).json({
+      success: true,
+      data: result.rows,
+      pagination: result.pagination
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/officer/transfers/:id
+ */
+async function getTransferById(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const transfer = await transferService.getTransferById(req.params.id, authUser.staffId);
+    return res.status(200).json({ success: true, data: transfer });
   } catch (error) {
     next(error);
   }
@@ -347,7 +714,7 @@ async function requestTransfer(req, res, next) {
     const ipAddress = req.ip || req.socket.remoteAddress;
     const userAgent = req.headers['user-agent'];
 
-    const result = await officerService.requestTransfer({
+    const result = await transferService.requestTransfer({
       transferData: req.body,
       staffUser: authUser,
       ipAddress,
@@ -356,9 +723,108 @@ async function requestTransfer(req, res, next) {
 
     return res.status(201).json({
       success: true,
-      message: 'Inter-prison transfer request submitted for review.',
+      message: `Transfer request ${result.transferReference} submitted with status PENDING.`,
       data: result
     });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function approveOrRejectTransfer(req, res, next) {
+  try {
+    await transferService.rejectUnauthorizedApprovalAction();
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function scheduleTransfer(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const updated = await transferService.scheduleTransfer({
+      transferId: req.params.id,
+      scheduledDate: req.body.scheduled_date,
+      remarks: req.body.remarks,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Transfer ${updated.transfer_reference} scheduled for ${updated.scheduled_date}.`,
+      data: updated
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function dispatchTransfer(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const updated = await transferService.dispatchTransfer({
+      transferId: req.params.id,
+      remarks: req.body.remarks,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Inmate dispatched; transfer ${updated.transfer_reference} is now IN_TRANSIT.`,
+      data: updated
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function completeTransfer(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const updated = await transferService.completeTransferArrival({
+      transferId: req.params.id,
+      remarks: req.body.remarks,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Arrival confirmed; transfer ${updated.transfer_reference} completed and inmate prison updated.`,
+      data: updated
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function cancelTransfer(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const updated = await transferService.cancelTransfer({
+      transferId: req.params.id,
+      remarks: req.body.remarks,
+      staffUser: authUser,
+      ipAddress: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Transfer ${updated.transfer_reference} cancelled.`,
+      data: updated
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getInmateTransfers(req, res, next) {
+  try {
+    const authUser = req.session.authenticatedUser;
+    const transfers = await transferService.getInmateTransferHistory(req.params.id, authUser.staffId);
+    return res.status(200).json({ success: true, data: transfers });
   } catch (error) {
     next(error);
   }
@@ -494,11 +960,37 @@ module.exports = {
   getRollCall,
   saveRollCall,
   getVisitors,
+  getVisitorById,
   registerVisitor,
+  updateVisitor,
+  updateVisitorStatus,
+  updateVisitorVerification,
+  getVisitorVisits,
+  getVisitLookups,
+  getVisits,
+  getVisitById,
+  createVisit,
+  updateVisit,
+  approveVisit,
+  rejectVisit,
+  cancelVisit,
+  checkInVisit,
+  checkOutVisit,
+  getVisitorPass,
+  getInmateVisits,
   getIncidents,
   createIncident,
   getTransfers,
+  getTransferLookups,
+  getTransferStatistics,
+  getTransferById,
   requestTransfer,
+  approveOrRejectTransfer,
+  scheduleTransfer,
+  dispatchTransfer,
+  completeTransfer,
+  cancelTransfer,
+  getInmateTransfers,
   getTasks,
   updateTaskStatus,
   getNotifications,

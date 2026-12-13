@@ -84,7 +84,9 @@ async function getOfficerStatistics(staffId) {
     `SELECT COUNT(*) AS todayVisitors
      FROM visit v
      JOIN inmate i ON v.inmate_id = i.inmate_id
-     WHERE (v.prison_id = ? OR i.prison_id = ?) AND DATE(v.visit_date) = CURDATE()`,
+     WHERE (v.prison_id = ? OR i.prison_id = ?)
+       AND DATE(v.visit_date) = CURDATE()
+       AND v.visit_status NOT IN ('CANCELLED', 'REJECTED')`,
     [prisonId, prisonId]
   );
 
@@ -199,15 +201,20 @@ async function getOfficerOverview(staffId) {
   // D. Recent Prisoner Activities (Unified event feed)
   const [recentVisits] = await pool.query(
     `SELECT 
-       v.visit_id, v.visit_type, v.visit_date, v.visit_time, v.visitor_pass_number,
+       v.visit_id, v.visit_type,
+       DATE_FORMAT(v.visit_date, '%Y-%m-%d') AS visit_date,
+       TIME_FORMAT(v.visit_time, '%H:%i:%s') AS visit_time,
+       v.visitor_pass_number, v.visit_status,
        v.check_in_time, v.check_out_time,
-       vis.full_name AS visitor_name, vis.relationship_to_inmate,
-       i.inmate_number, i.full_name AS inmate_name
+       vis.visitor_number, vis.full_name AS visitor_name, vis.relationship_to_inmate,
+       i.inmate_number, i.full_name AS inmate_name,
+       p.prison_name
      FROM visit v
      JOIN visitor vis ON v.visitor_id = vis.visitor_id
      JOIN inmate i ON v.inmate_id = i.inmate_id
+     LEFT JOIN prison p ON v.prison_id = p.prison_id
      WHERE v.prison_id = ? OR i.prison_id = ?
-     ORDER BY v.visit_date DESC, v.visit_time DESC
+     ORDER BY v.visit_date DESC, v.visit_time DESC, v.visit_id DESC
      LIMIT 5`,
     [prisonId, prisonId]
   );
@@ -338,13 +345,38 @@ async function getPrisonerById(inmateId, staffId) {
     [inmateId]
   );
 
-  // Fetch transfer history
+  // Fetch transfer history (joined with prison names and requesting staff name, newest first)
   const [transfers] = await pool.query(
-    `SELECT pt.*, pt.request_date AS transfer_date, p_to.prison_name AS destination_prison
+    `SELECT
+       pt.transfer_id,
+       pt.transfer_reference,
+       pt.inmate_id,
+       pt.from_prison_id,
+       pt.to_prison_id,
+       DATE_FORMAT(pt.request_date, '%Y-%m-%d') AS request_date,
+       DATE_FORMAT(pt.request_date, '%Y-%m-%d') AS transfer_date,
+       DATE_FORMAT(pt.scheduled_date, '%Y-%m-%d') AS scheduled_date,
+       pt.transfer_reason,
+       pt.requested_by,
+       pt.transfer_status,
+       pt.priority,
+       pt.remarks,
+       DATE_FORMAT(pt.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
+       DATE_FORMAT(pt.updated_at, '%Y-%m-%d %H:%i:%s') AS updated_at,
+       pf.prison_name AS from_prison,
+       pf.prison_code AS from_prison_code,
+       pto.prison_name AS to_prison,
+       pto.prison_name AS destination_prison,
+       pto.prison_code AS to_prison_code,
+       s.full_name AS requested_by_name,
+       s.staff_number AS requested_by_staff_number,
+       s.designation AS requested_by_designation
      FROM prison_transfer pt
-     LEFT JOIN prison p_to ON pt.to_prison_id = p_to.prison_id
+     LEFT JOIN prison pf ON pt.from_prison_id = pf.prison_id
+     LEFT JOIN prison pto ON pt.to_prison_id = pto.prison_id
+     LEFT JOIN staff s ON pt.requested_by = s.staff_id
      WHERE pt.inmate_id = ?
-     ORDER BY pt.request_date DESC, pt.transfer_id DESC`,
+     ORDER BY pt.request_date DESC, pt.created_at DESC, pt.transfer_id DESC`,
     [inmateId]
   );
 
@@ -402,7 +434,7 @@ async function registerPrisoner({ prisonerData, staffUser, ipAddress, userAgent 
     const legalStatus = prisonerData.legal_status || 'REMAND';
     const admissionDate = (prisonerData.admission_date || '').trim() || new Date().toISOString().split('T')[0];
     const admissionTime = (prisonerData.admission_time || '').trim() || new Date().toTimeString().slice(0, 8);
-    const admissionType = (prisonerData.admission_type || '').trim() || 'Court Committal';
+    const admissionType = (prisonerData.admission_type || '').trim() || 'Remand Prisoner';
     const committingAuthority = (prisonerData.committing_authority || '').trim() || null;
     const courtName = (prisonerData.court_name || '').trim() || null;
     const caseNumber = (prisonerData.case_number || prisonerData.court_case_reference || '').trim() || null;
@@ -954,112 +986,20 @@ async function saveDailyRollCall() {
   };
 }
 
+const visitorVisitService = require('./visitorVisitService');
+
 /**
- * 9. Visitor Management (List & Register)
+ * 9. Visitor Management (Delegated to dedicated Visitor & Visit Service)
  */
-async function listVisitors(staffId) {
-  const prisonId = await resolveOfficerPrisonId(staffId);
-
-  const [visits] = await pool.query(
-    `SELECT 
-       v.visit_id, v.visitor_id, v.inmate_id, v.visit_type, v.visit_date,
-       v.visit_time, v.check_in_time, v.check_out_time, v.visitor_pass_number,
-       vis.full_name AS visitor_name, vis.identification_type, vis.identification_number,
-       vis.phone, vis.relationship_to_inmate, vis.verification_status,
-       i.inmate_number, i.full_name AS inmate_name
-     FROM visit v
-     JOIN visitor vis ON v.visitor_id = vis.visitor_id
-     JOIN inmate i ON v.inmate_id = i.inmate_id
-     WHERE v.prison_id = ? OR i.prison_id = ?
-     ORDER BY v.visit_date DESC, v.visit_time DESC`,
-    [prisonId, prisonId]
-  );
-
-  return visits;
+async function listVisitors(filters = {}) {
+  return visitorVisitService.listVisitors(filters);
 }
 
 async function registerVisitor({ visitData, staffUser, ipAddress, userAgent }) {
-  const prisonId = await resolveOfficerPrisonId(staffUser.staffId);
-  const connection = await pool.getConnection();
-
-  try {
-    await connection.beginTransaction();
-
-    // Check or insert visitor
-    let visitorId;
-    const [existing] = await connection.execute(
-      'SELECT visitor_id FROM visitor WHERE identification_number = ?',
-      [visitData.identification_number.trim()]
-    );
-
-    if (existing.length > 0) {
-      visitorId = existing[0].visitor_id;
-    } else {
-      visitorId = await generateNextCode('VISITOR', connection);
-      const visitorNumber = visitorId;
-      await connection.execute(
-        `INSERT INTO visitor (
-          visitor_id, visitor_number, full_name, identification_type, identification_number,
-          address, phone, relationship_to_inmate, verification_status, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'VERIFIED', 'ACTIVE')`,
-        [
-          visitorId,
-          visitorNumber,
-          visitData.full_name.trim(),
-          visitData.identification_type || 'NIC',
-          visitData.identification_number.trim(),
-          visitData.address || null,
-          visitData.phone || null,
-          visitData.relationship_to_inmate || 'Family Member'
-        ]
-      );
-    }
-
-    // Insert visit
-    const visitId = await generateNextCode('VISIT', connection);
-    const passNumber = `PASS-${visitData.prison_code || 'WEL'}-${Math.floor(100 + Math.random() * 900)}`;
-    await connection.execute(
-      `INSERT INTO visit (
-        visit_id, visitor_id, inmate_id, visit_type, visit_date, visit_time,
-        booking_date, check_in_time, visitor_pass_number, prison_id
-      ) VALUES (?, ?, ?, ?, CURDATE(), CURTIME(), NOW(), NOW(), ?, ?)`,
-      [
-        visitId,
-        visitorId,
-        visitData.inmate_id,
-        visitData.visit_type || 'Family Visit',
-        passNumber,
-        prisonId
-      ]
-    );
-
-    await connection.commit();
-
-    await logAuditEvent({
-      userId: staffUser.userId,
-      actionType: 'VISITOR_REGISTERED',
-      ipAddress,
-      userAgent,
-      details: {
-        visitorId,
-        inmateId: visitData.inmate_id,
-        passNumber,
-        prisonId
-      }
-    });
-
-    return {
-      visitId,
-      visitorId,
-      passNumber,
-      visitorName: visitData.full_name
-    };
-  } catch (err) {
-    await connection.rollback();
-    throw err;
-  } finally {
-    connection.release();
+  if (visitData?.inmate_id) {
+    return visitorVisitService.registerVisitorLegacyCombined({ visitData, staffUser, ipAddress, userAgent });
   }
+  return visitorVisitService.createVisitor({ visitorData: visitData, staffUser, ipAddress, userAgent });
 }
 
 /**
@@ -1128,75 +1068,18 @@ async function createIncident({ incidentData, staffUser, ipAddress, userAgent })
   };
 }
 
+const transferService = require('./transferService');
+
 /**
- * 11. Transfers Management (List & Request)
+ * 11. Transfers Management (Delegated to dedicated Transfer Service)
  */
 async function listTransfers(staffId) {
-  const prisonId = await resolveOfficerPrisonId(staffId);
-
-  const [transfers] = await pool.query(
-    `SELECT 
-       pt.transfer_id, pt.transfer_reference, pt.request_date AS transfer_date, pt.transfer_reason,
-       pt.transfer_status, pt.priority, pt.remarks, pt.created_at,
-       i.inmate_id, i.inmate_number, i.full_name AS inmate_name,
-       p_from.prison_name AS from_prison,
-       p_to.prison_name AS to_prison
-     FROM prison_transfer pt
-     JOIN inmate i ON pt.inmate_id = i.inmate_id
-     LEFT JOIN prison p_from ON pt.from_prison_id = p_from.prison_id
-     LEFT JOIN prison p_to ON pt.to_prison_id = p_to.prison_id
-     WHERE pt.from_prison_id = ? OR pt.to_prison_id = ?
-     ORDER BY pt.transfer_id DESC`,
-    [prisonId, prisonId]
-  );
-
-  return transfers;
+  const result = await transferService.listTransfers({ staffId });
+  return result.rows;
 }
 
 async function requestTransfer({ transferData, staffUser, ipAddress, userAgent }) {
-  const prisonId = await resolveOfficerPrisonId(staffUser.staffId);
-  const transferId = await generateNextCode('TRANSFER');
-  const ref = `TRF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-  await pool.execute(
-    `INSERT INTO prison_transfer (
-      transfer_id, transfer_reference, inmate_id, from_prison_id, to_prison_id,
-      request_date, scheduled_date, transfer_reason, requested_by, transfer_status, priority, remarks
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`,
-    [
-      transferId,
-      ref,
-      transferData.inmate_id,
-      prisonId,
-      transferData.to_prison_id,
-      transferData.transfer_date || new Date().toISOString().split('T')[0],
-      transferData.transfer_date || new Date().toISOString().split('T')[0],
-      transferData.transfer_reason.trim(),
-      staffUser.staffId,
-      transferData.priority || 'MEDIUM',
-      transferData.remarks || `Requested by Officer ${staffUser.fullName}`
-    ]
-  );
-
-  await logAuditEvent({
-    userId: staffUser.userId,
-    actionType: 'TRANSFER_REQUESTED',
-    ipAddress,
-    userAgent,
-    details: {
-      transferId,
-      reference: ref,
-      inmateId: transferData.inmate_id,
-      fromPrison: prisonId,
-      toPrison: transferData.to_prison_id
-    }
-  });
-
-  return {
-    transferId,
-    transferReference: ref,
-    status: 'PENDING'
-  };
+  return transferService.requestTransfer({ transferData, staffUser, ipAddress, userAgent });
 }
 
 /**

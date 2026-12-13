@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { authApi } from '../../api/authApi';
@@ -26,14 +26,13 @@ export default function Login({ defaultPortal = null }) {
   // Determine initial portal based on props, URL path, or search query
   const searchParams = new URLSearchParams(location.search);
   const portalParam = searchParams.get('portal');
-  const reasonParam = searchParams.get('reason');
 
-  const getInitialPortal = () => {
+  const getInitialPortal = useCallback(() => {
     if (defaultPortal) return defaultPortal;
     if (location.pathname.includes('/login/admin') || portalParam === 'admin') return 'ADMIN';
     if (location.pathname.includes('/login/staff') || portalParam === 'staff') return 'STAFF';
     return null; // Landing selector
-  };
+  }, [defaultPortal, location.pathname, portalParam]);
 
   const [activePortal, setActivePortal] = useState(getInitialPortal);
   const [username, setUsername] = useState('');
@@ -51,13 +50,19 @@ export default function Login({ defaultPortal = null }) {
       : '';
   });
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
 
   // Sync state if route changes
   useEffect(() => {
+    let mounted = true;
     const updated = getInitialPortal();
-    setActivePortal(updated);
-    setError('');
-  }, [location.pathname, defaultPortal]);
+    Promise.resolve().then(() => {
+      if (!mounted) return;
+      setActivePortal(updated);
+      setError('');
+    });
+    return () => { mounted = false; };
+  }, [getInitialPortal]);
 
   // Fetch staff designations from backend API
   useEffect(() => {
@@ -103,6 +108,9 @@ export default function Login({ defaultPortal = null }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || loading) {
+      return;
+    }
     setError('');
 
     // Frontend validation before submitting to backend
@@ -119,6 +127,7 @@ export default function Login({ defaultPortal = null }) {
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     try {
       const result = await login(
@@ -141,6 +150,7 @@ export default function Login({ defaultPortal = null }) {
       const msg = err.response?.data?.message || err.message || 'Authentication failed. Please verify your credentials.';
       setError(msg);
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };

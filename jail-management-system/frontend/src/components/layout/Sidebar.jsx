@@ -3,10 +3,10 @@ import { useAuth } from '../../context/AuthContext';
 import logoImg from '../../assets/logo.png';
 import {
   LayoutDashboard, Users, UserCog, User, Shield, LogOut, X, Building2,
-  Scale, FileText, Calendar, ScrollText, Award, FileCheck, CheckSquare,
-  BarChart3, Bell, AlertTriangle, ArrowRightLeft, UserCheck, UserPlus,
-  ClipboardCheck, Clock, Stethoscope, HeartPulse, Activity, Pill,
-  Ambulance, ClipboardList, History, BookOpen, GraduationCap, Briefcase, HeartHandshake
+  Scale, FileText, Calendar, Award,
+  BarChart3, AlertTriangle, ArrowRightLeft, UserPlus,
+  Activity,
+  ClipboardList, History
 } from 'lucide-react';
 
 const adminLinks = [
@@ -23,16 +23,12 @@ const adminLinks = [
 
 const legalOfficerLinks = [
   { to: '/legal/dashboard', icon: LayoutDashboard, label: 'Dashboard', exact: true },
-  { to: '/legal/dashboard?tab=records', icon: Users, label: 'Prisoner Legal Records' },
-  { to: '/legal/dashboard?tab=cases', icon: Scale, label: 'Legal Case Management' },
+  { to: '/legal/dashboard?tab=records', icon: Users, label: 'Inmate Legal Records' },
+  { to: '/legal/dashboard?tab=cases', icon: Scale, label: 'Court Cases' },
   { to: '/legal/dashboard?tab=hearings', icon: Calendar, label: 'Court Hearings' },
-  { to: '/legal/dashboard?tab=documents&filter=COURT_ORDER', icon: ScrollText, label: 'Court Orders' },
-  { to: '/legal/dashboard?tab=sentences', icon: Award, label: 'Sentence Information' },
   { to: '/legal/dashboard?tab=documents', icon: FileText, label: 'Legal Documents' },
-  { to: '/legal/dashboard?tab=updates', icon: Clock, label: 'Case Updates' },
-  { to: '/reports', icon: BarChart3, label: 'Legal Reports' },
+  { to: '/legal/dashboard?tab=reports', icon: BarChart3, label: 'Legal Reports' },
   { to: '/profile', icon: User, label: 'My Profile' },
-  { to: '/security-settings', icon: Shield, label: 'Security Settings' },
 ];
 
 const prisonOfficerLinks = [
@@ -42,7 +38,7 @@ const prisonOfficerLinks = [
   { to: '/officer/dashboard?tab=records', icon: FileText, label: 'Prisoner Records' },
   { to: '/officer/dashboard?tab=cells', icon: Building2, label: 'Cell & Accommodation' },
   { to: '/officer/dashboard?tab=transfers', icon: ArrowRightLeft, label: 'Transfers Management' },
-  { to: '/officer/dashboard?tab=visitors', icon: UserCheck, label: 'Visitor Management' },
+  { to: '/officer/dashboard?tab=visits', icon: Calendar, label: 'Visit Management' },
   { to: '/officer/dashboard?tab=incidents', icon: AlertTriangle, label: 'Incidents & Discipline' },
   { to: '/officer/dashboard?tab=rehabilitation', icon: Award, label: 'Rehabilitation Overview' },
   { to: '/reports', icon: BarChart3, label: 'Operational Reports' },
@@ -62,6 +58,7 @@ const medicalOfficerLinks = [
 const rehabilitationOfficerLinks = [
   { to: '/rehabilitation/dashboard', icon: LayoutDashboard, label: 'Dashboard', exact: true },
   { to: '/rehabilitation/dashboard?tab=programmes', icon: Award, label: 'Rehabilitation Programmes' },
+  { to: '/rehabilitation/dashboard?tab=enrollments', icon: ClipboardList, label: 'Programme Enrolments' },
   { to: '/rehabilitation/dashboard?tab=progress', icon: Activity, label: 'Progress Monitoring' },
   { to: '/reports', icon: BarChart3, label: 'Rehabilitation Reports' },
   { to: '/profile', icon: User, label: 'My Profile' },
@@ -101,7 +98,8 @@ export default function Sidebar({ isOpen, onClose }) {
     navigate('/login', { replace: true });
   };
 
-  const currentPathWithSearch = `${location.pathname}${location.search}`;
+  const searchParams = new URLSearchParams(location.search);
+  const currentTab = searchParams.get('tab');
 
   return (
     <aside className={`
@@ -126,9 +124,11 @@ export default function Sidebar({ isOpen, onClose }) {
       {/* Navigation Links */}
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         {links.map((link) => {
-          const isCurrentActive = link.to.includes('?')
-            ? currentPathWithSearch === link.to
-            : location.pathname === link.to && !location.search;
+          const [linkPath, linkQuery] = link.to.split('?');
+          const linkTab = linkQuery ? new URLSearchParams(linkQuery).get('tab') : null;
+          const isCurrentActive = linkTab
+            ? location.pathname === linkPath && currentTab === linkTab
+            : location.pathname === linkPath && (!currentTab || currentTab === 'overview');
 
           return (
             <div key={link.to + link.label}>

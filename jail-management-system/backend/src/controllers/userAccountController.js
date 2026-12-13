@@ -121,14 +121,14 @@ async function updateRole(req, res, next) {
 async function updateStatus(req, res, next) {
   try {
     const { id } = req.params;
-    const { account_status, unlock } = req.body;
+    const { account_status, unlock, reason } = req.body;
     const adminUser = req.session.authenticatedUser;
     const ipAddress = req.ip || req.socket.remoteAddress;
     const userAgent = req.headers['user-agent'];
 
     const updated = await userAccountService.updateUserStatus(
       id,
-      { account_status, unlock },
+      { account_status, unlock, reason },
       adminUser,
       ipAddress,
       userAgent
@@ -136,7 +136,30 @@ async function updateStatus(req, res, next) {
 
     return res.status(200).json({
       success: true,
-      message: 'User account status updated successfully.',
+      message: unlock ? 'User account unlocked successfully.' : 'User account status updated successfully.',
+      data: updated
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * POST /api/useraccounts/:id/unlock
+ */
+async function unlockAccount(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body || {};
+    const adminUser = req.session.authenticatedUser;
+    const ipAddress = req.ip || req.socket.remoteAddress;
+    const userAgent = req.headers['user-agent'];
+
+    const updated = await userAccountService.unlockUserAccount(id, reason, adminUser, ipAddress, userAgent);
+
+    return res.status(200).json({
+      success: true,
+      message: 'User account unlocked successfully. Failed login counter reset and lockout cleared.',
       data: updated
     });
   } catch (error) {
@@ -247,6 +270,7 @@ module.exports = {
   updateAccount,
   updateRole,
   updateStatus,
+  unlockAccount,
   resendActivation,
   resetMfa,
   initiatePasswordReset

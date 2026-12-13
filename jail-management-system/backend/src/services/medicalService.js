@@ -1,18 +1,109 @@
 'use strict';
 
 const pool = require('../config/database');
+const AppError = require('../utils/AppError');
 const { logAuditEvent } = require('./auditService');
 const { generateNextCode } = require('./idGeneratorService');
 
+const VALID_BLOOD_GROUPS = new Set(['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-']);
+const VALID_RECORD_STATUSES = new Set(['ACTIVE', 'MONITORED', 'ARCHIVED']);
+
+const ATTENTION_CONDITION_SQL = `(
+  (m.next_checkup_date IS NOT NULL AND m.next_checkup_date <= CURDATE())
+  OR (m.allergies IS NOT NULL AND TRIM(m.allergies) <> '')
+  OR LOWER(COALESCE(m.medical_conditions, '')) LIKE '%acute%'
+  OR LOWER(COALESCE(m.medical_conditions, '')) LIKE '%severe%'
+  OR LOWER(COALESCE(m.medical_conditions, '')) LIKE '%hypertension%'
+  OR LOWER(COALESCE(m.medical_conditions, '')) LIKE '%asthma%'
+  OR LOWER(COALESCE(m.medical_conditions, '')) LIKE '%diabetes%'
+  OR LOWER(COALESCE(m.medical_conditions, '')) LIKE '%cardiac%'
+  OR LOWER(COALESCE(m.medical_conditions, '')) LIKE '%epilepsy%'
+)`;
+
+function nullIfBlank(val) {
+  if (val === undefined || val === null) return null;
+  const trimmed = String(val).trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+function normalizeDate(val, fieldLabel) {
+  const cleaned = nullIfBlank(val);
+  if (!cleaned) return null;
+
+  // Accept YYYY-MM-DD (or ISO prefix) and validate calendar validity
+  const datePart = cleaned.length >= 10 && cleaned[10] === 'T' ? cleaned.slice(0, 10) : cleaned;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+    throw AppError.badRequest(`${fieldLabel} must be a valid date in YYYY-MM-DD format.`);
+  }
+  const [y, m, d] = datePart.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() + 1 !== m ||
+    dt.getUTCDate() !== d
+  ) {
+    throw AppError.badRequest(`${fieldLabel} is not a valid calendar date.`);
+  }
+  return datePart;
+}
+
+function validateClinicalFields(data, { isCreate = false } = {}) {
+  if (data.blood_group !== undefined) {
+    const bg = nullIfBlank(data.blood_group);
+    if (bg && !VALID_BLOOD_GROUPS.has(bg.toUpperCase())) {
+      throw AppError.badRequest('Invalid blood group. Allowed values: O+, O-, A+, A-, B+, B-, AB+, AB-.');
+    }
+  }
+
+  if (data.status !== undefined) {
+    const st = nullIfBlank(data.status);
+    if (st && !VALID_RECORD_STATUSES.has(st.toUpperCase())) {
+      throw AppError.badRequest('Invalid record status. Allowed values: ACTIVE, MONITORED, ARCHIVED.');
+    }
+  }
+
+  const lastDate = data.last_checkup_date !== undefined
+    ? normalizeDate(data.last_checkup_date, 'Last Examination Date')
+    : undefined;
+  const nextDate = data.next_checkup_date !== undefined
+    ? normalizeDate(data.next_checkup_date, 'Next Scheduled Review')
+    : undefined;
+
+  if (isCreate) {
+    const hasClinicalContent = [
+      data.diagnosis,
+      data.medical_conditions,
+      data.treatment_details,
+      data.checkup_details,
+      data.current_medications,
+      data.medical_history,
+      data.allergies,
+      data.medical_notes
+    ].some((v) => nullIfBlank(v) !== null);
+
+    if (!hasClinicalContent) {
+      throw AppError.badRequest(
+        'Please enter at least a clinical diagnosis, condition, checkup finding, or treatment detail.'
+      );
+    }
+  }
+
+  return { lastDate, nextDate };
+}
+
 /**
- * Retrieves the medical officer's authenticated staff profile
+ * Retrieves the medical officer's authenticated staff profile and assigned facility
  */
 async function getMedicalOfficerProfile(staffId) {
   const [rows] = await pool.query(
-    `SELECT 
-      s.staff_id, s.staff_number, s.full_name, s.NIC, s.gender, s.date_of_birth,
-      s.designation, s.department, s.phone, s.email, s.date_joined, s.status AS employment_status,
-      p.prison_id, p.prison_name, p.address AS prison_location,
+    `SELECT
+      s.staff_id, s.staff_number, s.full_name, s.NIC, s.gender,
+      DATE_FORMAT(s.date_of_birth, '%Y-%m-%d') AS date_of_birth,
+      s.designation, s.department, s.phone, s.email,
+      DATE_FORMAT(s.date_joined, '%Y-%m-%d') AS date_joined,
+      s.status AS employment_status,
+      p.prison_id, p.prison_code, p.prison_name, p.address AS prison_location, p.district,
       u.user_id, u.username, u.two_factor_enabled, u.last_login AS last_login_at, u.account_status
     FROM staff s
     JOIN prison p ON s.prison_id = p.prison_id
@@ -22,48 +113,67 @@ async function getMedicalOfficerProfile(staffId) {
   );
 
   if (!rows.length) {
-    throw new Error('Medical Officer staff record not found.');
+    throw AppError.notFound('Medical Officer staff record or prison assignment not found.');
   }
 
   return rows[0];
 }
 
+async function resolveMedicalPrisonId(staffId) {
+  const [staffRows] = await pool.query(
+    'SELECT prison_id FROM staff WHERE staff_id = ?',
+    [staffId]
+  );
+  if (!staffRows.length || !staffRows[0].prison_id) {
+    throw AppError.forbidden('Medical officer is not assigned to an active prison facility.');
+  }
+  return staffRows[0].prison_id;
+}
+
 /**
- * Calculates 8 actual institutional clinical statistics
+ * Calculates actual institutional clinical statistics from inmate & medicalrecord tables
  */
 async function getMedicalStatistics(staffId) {
-  // Determine prison scope
-  const [staffRows] = await pool.query('SELECT prison_id FROM staff WHERE staff_id = ?', [staffId]);
-  const prisonId = staffRows.length ? staffRows[0].prison_id : 1;
+  const prisonId = await resolveMedicalPrisonId(staffId);
 
-  // 1. Total Registered Medical Records
-  const [recRows] = await pool.query(
-    'SELECT COUNT(*) AS count FROM medicalrecord WHERE prison_id = ?',
+  const [[inmateStats]] = await pool.query(
+    `SELECT COUNT(*) AS totalInmates
+     FROM inmate
+     WHERE prison_id = ? AND inmate_status = 'ACTIVE'`,
     [prisonId]
   );
 
-  // 2. Prisoners Requiring Medical Attention (urgent conditions, overdue review, or acute tags)
-  const [attnRows] = await pool.query(
-    `SELECT COUNT(*) AS count FROM medicalrecord 
-     WHERE prison_id = ? AND status = 'ACTIVE' AND (
-       (next_checkup_date IS NOT NULL AND next_checkup_date <= CURDATE())
-       OR allergies IS NOT NULL
-       OR medical_conditions LIKE '%acute%'
-       OR medical_conditions LIKE '%severe%'
-       OR medical_conditions LIKE '%hypertension%'
-     )`,
+  const [[recStats]] = await pool.query(
+    `SELECT
+      COUNT(*) AS totalMedicalRecords,
+      SUM(CASE WHEN m.status = 'ACTIVE' THEN 1 ELSE 0 END) AS activeMedicalRecords,
+      SUM(CASE WHEN m.status = 'MONITORED' THEN 1 ELSE 0 END) AS monitoredRecords,
+      SUM(CASE WHEN m.status = 'ARCHIVED' THEN 1 ELSE 0 END) AS archivedRecords,
+      SUM(CASE WHEN m.status IN ('ACTIVE', 'MONITORED') AND ${ATTENTION_CONDITION_SQL} THEN 1 ELSE 0 END) AS requiringAttention,
+      SUM(CASE WHEN m.status IN ('ACTIVE', 'MONITORED') AND (
+        (m.treatment_details IS NOT NULL AND TRIM(m.treatment_details) <> '')
+        OR (m.current_medications IS NOT NULL AND TRIM(m.current_medications) <> '')
+      ) THEN 1 ELSE 0 END) AS activeTreatments,
+      SUM(CASE WHEN m.status IN ('ACTIVE', 'MONITORED') AND m.next_checkup_date IS NOT NULL
+        AND m.next_checkup_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 14 DAY)
+        THEN 1 ELSE 0 END) AS upcomingReviews
+     FROM medicalrecord m
+     WHERE m.prison_id = ?`,
     [prisonId]
   );
-
-  // 3. Active Treatment Cases — removed (medical_treatment table dropped)
-  // activeTreatments is now always 0
 
   return {
-    totalMedicalRecords: Number(recRows[0].count) || 0,
-    requiringAttention: Number(attnRows[0].count) || 0,
+    totalInmates: Number(inmateStats?.totalInmates) || 0,
+    totalMedicalRecords: Number(recStats?.totalMedicalRecords) || 0,
+    activeMedicalRecords: Number(recStats?.activeMedicalRecords) || 0,
+    monitoredRecords: Number(recStats?.monitoredRecords) || 0,
+    archivedRecords: Number(recStats?.archivedRecords) || 0,
+    requiringAttention: Number(recStats?.requiringAttention) || 0,
+    activeTreatments: Number(recStats?.activeTreatments) || 0,
+    upcomingReviews: Number(recStats?.upcomingReviews) || 0,
+    // Legacy compatibility fields for removed sub-modules
     appointmentsToday: 0,
     pendingAssessments: 0,
-    activeTreatments: 0,
     pendingMedications: 0,
     emergencyCases: 0,
     pendingReferrals: 0
@@ -71,280 +181,543 @@ async function getMedicalStatistics(staffId) {
 }
 
 /**
- * Returns comprehensive overview for the Medical Officer Dashboard
+ * Returns comprehensive overview for the Medical Officer Dashboard using real DB data
  */
 async function getMedicalOverview(staffId) {
   const profile = await getMedicalOfficerProfile(staffId);
   const statistics = await getMedicalStatistics(staffId);
+  const prisonId = profile.prison_id;
+
+  const [recentRecords] = await pool.query(
+    `SELECT
+      m.medical_record_id, m.record_reference, m.inmate_id, m.blood_group, m.diagnosis,
+      m.treatment_details, m.current_medications, m.allergies, m.medical_conditions, m.status,
+      DATE_FORMAT(m.record_date, '%Y-%m-%d') AS record_date,
+      DATE_FORMAT(m.last_checkup_date, '%Y-%m-%d') AS last_checkup_date,
+      DATE_FORMAT(m.next_checkup_date, '%Y-%m-%d') AS next_checkup_date,
+      m.updated_at,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS inmate_name,
+      p.prison_name,
+      s.full_name AS assigned_officer_name
+    FROM medicalrecord m
+    JOIN inmate i ON m.inmate_id = i.inmate_id
+    JOIN prison p ON m.prison_id = p.prison_id
+    LEFT JOIN staff s ON m.assigned_medical_officer_id = s.staff_id
+    WHERE m.prison_id = ?
+    ORDER BY m.record_date DESC, m.created_at DESC
+    LIMIT 6`,
+    [prisonId]
+  );
+
+  const [recentlyUpdatedRecords] = await pool.query(
+    `SELECT
+      m.medical_record_id, m.record_reference, m.inmate_id, m.diagnosis, m.treatment_details, m.status,
+      DATE_FORMAT(m.last_checkup_date, '%Y-%m-%d') AS last_checkup_date,
+      DATE_FORMAT(m.next_checkup_date, '%Y-%m-%d') AS next_checkup_date,
+      m.updated_at,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS inmate_name
+    FROM medicalrecord m
+    JOIN inmate i ON m.inmate_id = i.inmate_id
+    WHERE m.prison_id = ?
+    ORDER BY m.updated_at DESC
+    LIMIT 5`,
+    [prisonId]
+  );
+
+  const [upcomingReviews] = await pool.query(
+    `SELECT
+      m.medical_record_id, m.record_reference, m.inmate_id, m.diagnosis,
+      m.current_medications, m.treatment_details, m.allergies, m.medical_conditions, m.status,
+      DATE_FORMAT(m.next_checkup_date, '%Y-%m-%d') AS next_checkup_date,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS inmate_name
+    FROM medicalrecord m
+    JOIN inmate i ON m.inmate_id = i.inmate_id
+    WHERE m.prison_id = ? AND m.status IN ('ACTIVE', 'MONITORED') AND ${ATTENTION_CONDITION_SQL}
+    ORDER BY (m.next_checkup_date IS NULL) ASC, m.next_checkup_date ASC, m.updated_at DESC
+    LIMIT 6`,
+    [prisonId]
+  );
+
+  const [activeTreatments] = await pool.query(
+    `SELECT
+      m.medical_record_id, m.record_reference, m.inmate_id, m.diagnosis,
+      m.treatment_details, m.current_medications, m.status,
+      DATE_FORMAT(m.last_checkup_date, '%Y-%m-%d') AS last_checkup_date,
+      DATE_FORMAT(m.next_checkup_date, '%Y-%m-%d') AS next_checkup_date,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS inmate_name
+    FROM medicalrecord m
+    JOIN inmate i ON m.inmate_id = i.inmate_id
+    WHERE m.prison_id = ? AND m.status IN ('ACTIVE', 'MONITORED')
+      AND (
+        (m.treatment_details IS NOT NULL AND TRIM(m.treatment_details) <> '')
+        OR (m.current_medications IS NOT NULL AND TRIM(m.current_medications) <> '')
+      )
+    ORDER BY m.updated_at DESC
+    LIMIT 6`,
+    [prisonId]
+  );
 
   return {
     profile,
     statistics,
+    recentRecords,
+    recentlyUpdatedRecords,
+    upcomingReviews,
+    activeTreatmentPlans: activeTreatments,
+    // Legacy compatibility keys
     todayAppointments: [],
     activeEmergencies: [],
-    urgentReviews: [],
+    urgentReviews: upcomingReviews,
     systemDate: new Date().toISOString().split('T')[0]
   };
 }
 
 /**
- * Lists inmates in the current facility for lookup dropdowns
+ * Lists active inmates in the Medical Officer's authorized prison facility
  */
-async function getInmatesList(prisonId, search = '') {
+async function getInmatesList(prisonId, search = '', limit = 200) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
   let query = `
-    SELECT 
-      i.inmate_id, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS full_name,
-      i.date_of_birth, i.gender, i.admission_date, c.cell_number, b.block_name
+    SELECT
+      i.inmate_id,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS full_name,
+      i.first_name,
+      i.last_name,
+      i.NIC,
+      DATE_FORMAT(i.date_of_birth, '%Y-%m-%d') AS date_of_birth,
+      i.gender,
+      i.photo,
+      DATE_FORMAT(i.admission_date, '%Y-%m-%d') AS admission_date,
+      i.inmate_status,
+      i.legal_status,
+      i.prison_id,
+      p.prison_name,
+      i.cell_id,
+      c.cell_number,
+      c.block
     FROM inmate i
+    JOIN prison p ON i.prison_id = p.prison_id
     LEFT JOIN cell c ON i.cell_id = c.cell_id
-    LEFT JOIN block b ON c.block_id = b.block_id
-    WHERE i.prison_id = ? AND i.status = 'ACTIVE'
+    WHERE i.prison_id = ? AND i.inmate_status = 'ACTIVE'
   `;
   const params = [prisonId];
 
-  if (search && search.trim()) {
-    query += ` AND (i.inmate_number LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ?)`;
-    const term = `%${search.trim()}%`;
-    params.push(term, term, term);
+  if (search && String(search).trim()) {
+    const term = `%${String(search).trim()}%`;
+    query += ` AND (i.inmate_number LIKE ? OR i.full_name LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ? OR i.NIC LIKE ?)`;
+    params.push(term, term, term, term, term);
   }
 
-  query += ' ORDER BY i.inmate_number ASC LIMIT 50';
+  query += ' ORDER BY i.inmate_number ASC LIMIT ?';
+  params.push(safeLimit);
 
   const [rows] = await pool.query(query, params);
   return rows;
 }
 
 /**
- * Lists Prisoner Medical Records with search & filters
+ * Lists Prisoner Medical Records with search, status, blood group, attention filter & pagination
  */
-async function listMedicalRecords({ prisonId, search = '', status = '', page = 1, limit = 15 }) {
-  let whereClauses = ['m.prison_id = ?'];
-  let params = [prisonId];
+async function listMedicalRecords({
+  prisonId,
+  search = '',
+  status = '',
+  bloodGroup = '',
+  attentionOnly = '',
+  page = 1,
+  limit = 15
+}) {
+  const safePage = Math.max(Number(page) || 1, 1);
+  const safeLimit = Math.min(Math.max(Number(limit) || 15, 1), 100);
 
-  if (search && search.trim()) {
-    whereClauses.push('(i.inmate_number LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ? OR m.record_reference LIKE ?)');
-    const term = `%${search.trim()}%`;
-    params.push(term, term, term, term);
+  const whereClauses = ['m.prison_id = ?'];
+  const params = [prisonId];
+
+  if (search && String(search).trim()) {
+    const term = `%${String(search).trim()}%`;
+    whereClauses.push(
+      '(i.inmate_number LIKE ? OR i.full_name LIKE ? OR i.first_name LIKE ? OR i.last_name LIKE ? OR m.record_reference LIKE ? OR m.diagnosis LIKE ? OR m.medical_conditions LIKE ? OR m.treatment_details LIKE ?)'
+    );
+    params.push(term, term, term, term, term, term, term, term);
   }
 
-  if (status && status.trim()) {
+  if (status && String(status).trim()) {
     whereClauses.push('m.status = ?');
-    params.push(status.trim());
+    params.push(String(status).trim().toUpperCase());
   }
 
-  const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
+  if (bloodGroup && String(bloodGroup).trim()) {
+    whereClauses.push('m.blood_group = ?');
+    params.push(String(bloodGroup).trim().toUpperCase());
+  }
 
-  // Count
+  if (String(attentionOnly).toLowerCase() === 'true' || attentionOnly === '1') {
+    whereClauses.push(`m.status IN ('ACTIVE', 'MONITORED') AND ${ATTENTION_CONDITION_SQL}`);
+  }
+
+  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
+
   const [cntRows] = await pool.query(
-    `SELECT COUNT(*) AS total 
+    `SELECT COUNT(*) AS total
      FROM medicalrecord m
      JOIN inmate i ON m.inmate_id = i.inmate_id
      ${whereSql}`,
     params
   );
-  const total = cntRows[0].total;
+  const total = Number(cntRows[0]?.total || 0);
 
-  const offset = (Number(page) - 1) * Number(limit);
+  const offset = (safePage - 1) * safeLimit;
   const [rows] = await pool.query(
-    `SELECT 
-      m.medical_record_id, m.record_reference, m.inmate_id, m.prison_id,
+    `SELECT
+      m.medical_record_id, m.record_reference, m.inmate_id, m.prison_id, m.assigned_medical_officer_id,
       m.blood_group, m.allergies, m.medical_conditions, m.medical_history,
       m.current_medications, m.diagnosis, m.checkup_details, m.treatment_details,
-      m.medical_notes, m.status, m.last_checkup_date, m.next_checkup_date,
-      m.record_date, m.created_at, m.updated_at,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      i.date_of_birth, i.gender,
+      m.medical_notes, m.status,
+      DATE_FORMAT(m.last_checkup_date, '%Y-%m-%d') AS last_checkup_date,
+      DATE_FORMAT(m.next_checkup_date, '%Y-%m-%d') AS next_checkup_date,
+      DATE_FORMAT(m.record_date, '%Y-%m-%d') AS record_date,
+      m.created_at, m.updated_at,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS inmate_name,
+      DATE_FORMAT(i.date_of_birth, '%Y-%m-%d') AS date_of_birth,
+      i.gender,
+      p.prison_name,
+      c.cell_number,
+      c.block,
       s.full_name AS assigned_officer_name, s.designation AS assigned_officer_designation
     FROM medicalrecord m
     JOIN inmate i ON m.inmate_id = i.inmate_id
+    JOIN prison p ON m.prison_id = p.prison_id
+    LEFT JOIN cell c ON i.cell_id = c.cell_id
     LEFT JOIN staff s ON m.assigned_medical_officer_id = s.staff_id
     ${whereSql}
-    ORDER BY m.updated_at DESC
+    ORDER BY m.updated_at DESC, m.created_at DESC
     LIMIT ? OFFSET ?`,
-    [...params, Number(limit), Number(offset)]
+    [...params, safeLimit, offset]
   );
 
   return {
     records: rows,
     pagination: {
       total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.max(Math.ceil(total / safeLimit), 1)
     }
   };
 }
 
 /**
- * Gets a single medical record by ID
+ * Gets a single medical record by ID (strictly prison-scoped)
  */
 async function getMedicalRecordById(recordId, prisonId) {
   const [rows] = await pool.query(
-    `SELECT 
-      m.*,
-      i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-      i.date_of_birth, i.gender,
+    `SELECT
+      m.medical_record_id, m.record_reference, m.inmate_id, m.prison_id, m.assigned_medical_officer_id,
+      m.blood_group, m.allergies, m.medical_conditions, m.medical_history,
+      m.current_medications, m.diagnosis, m.checkup_details, m.treatment_details,
+      m.medical_notes, m.status,
+      DATE_FORMAT(m.last_checkup_date, '%Y-%m-%d') AS last_checkup_date,
+      DATE_FORMAT(m.next_checkup_date, '%Y-%m-%d') AS next_checkup_date,
+      DATE_FORMAT(m.record_date, '%Y-%m-%d') AS record_date,
+      m.created_at, m.updated_at,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS inmate_name,
+      i.NIC AS inmate_nic,
+      DATE_FORMAT(i.date_of_birth, '%Y-%m-%d') AS date_of_birth,
+      i.gender,
+      i.photo,
+      DATE_FORMAT(i.admission_date, '%Y-%m-%d') AS admission_date,
+      i.inmate_status,
+      i.legal_status,
+      p.prison_name,
+      c.cell_number,
+      c.block,
       s.full_name AS assigned_officer_name, s.designation AS assigned_officer_designation
     FROM medicalrecord m
     JOIN inmate i ON m.inmate_id = i.inmate_id
+    JOIN prison p ON m.prison_id = p.prison_id
+    LEFT JOIN cell c ON i.cell_id = c.cell_id
     LEFT JOIN staff s ON m.assigned_medical_officer_id = s.staff_id
     WHERE m.medical_record_id = ? AND m.prison_id = ?`,
     [recordId, prisonId]
   );
 
   if (!rows.length) {
-    throw new Error('Medical record not found or access restricted to your facility.');
+    throw AppError.notFound('Medical record not found or access restricted to your facility.');
   }
 
   return rows[0];
 }
 
 /**
- * Creates or registers a new medical record
+ * Creates and persists a new medical record for an authorized inmate in MySQL
  */
-async function createMedicalRecord(data, staffId, prisonId) {
-  const medicalRecordId = await generateNextCode('MEDICAL_RECORD');
-  const refSuffix = Math.floor(1000 + Math.random() * 9000);
-  const recordReference = data.record_reference || `MED-REC-${new Date().getFullYear()}-${refSuffix}`;
+async function createMedicalRecord(data, staffId, prisonId, auditMeta = {}) {
+  const inmateId = nullIfBlank(data.inmate_id);
+  if (!inmateId) {
+    throw AppError.badRequest('Please select a valid inmate.');
+  }
 
-  await pool.query(
+  const [inmateRows] = await pool.query(
+    'SELECT inmate_id, prison_id, inmate_status FROM inmate WHERE inmate_id = ?',
+    [inmateId]
+  );
+  if (!inmateRows.length) {
+    throw AppError.notFound('Selected inmate was not found.');
+  }
+  if (inmateRows[0].prison_id !== prisonId) {
+    throw AppError.forbidden('Access denied. Selected inmate belongs to a different prison facility.');
+  }
+  if (inmateRows[0].inmate_status !== 'ACTIVE') {
+    throw AppError.badRequest(`Cannot create medical record for inmate with status "${inmateRows[0].inmate_status}".`);
+  }
+
+  const { lastDate, nextDate } = validateClinicalFields(data, { isCreate: true });
+  const recordDate = data.record_date !== undefined
+    ? normalizeDate(data.record_date, 'Record Date')
+    : new Date().toISOString().split('T')[0];
+
+  const bloodGroup = nullIfBlank(data.blood_group)?.toUpperCase() || null;
+  const status = nullIfBlank(data.status)?.toUpperCase() || 'ACTIVE';
+
+  const medicalRecordId = await generateNextCode('MEDICAL_RECORD');
+  const seqSuffix = medicalRecordId.replace(/^MED/, '');
+  const recordReference = nullIfBlank(data.record_reference) || `MED-REC-${new Date().getFullYear()}-${seqSuffix}`;
+
+  await pool.execute(
     `INSERT INTO medicalrecord (
       medical_record_id, record_reference, inmate_id, prison_id, assigned_medical_officer_id,
       blood_group, allergies, medical_conditions, medical_history, current_medications,
       diagnosis, checkup_details, treatment_details, medical_notes, status,
       last_checkup_date, next_checkup_date, record_date
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       medicalRecordId,
       recordReference,
-      data.inmate_id,
+      inmateId,
       prisonId,
       staffId,
-      data.blood_group || null,
-      data.allergies || null,
-      data.medical_conditions || null,
-      data.medical_history || null,
-      data.current_medications || null,
-      data.diagnosis || null,
-      data.checkup_details || null,
-      data.treatment_details || null,
-      data.medical_notes || null,
-      data.status || 'ACTIVE',
-      data.last_checkup_date || new Date().toISOString().split('T')[0],
-      data.next_checkup_date || null
+      bloodGroup,
+      nullIfBlank(data.allergies),
+      nullIfBlank(data.medical_conditions),
+      nullIfBlank(data.medical_history),
+      nullIfBlank(data.current_medications),
+      nullIfBlank(data.diagnosis),
+      nullIfBlank(data.checkup_details),
+      nullIfBlank(data.treatment_details),
+      nullIfBlank(data.medical_notes),
+      status,
+      lastDate !== undefined ? lastDate : new Date().toISOString().split('T')[0],
+      nextDate !== undefined ? nextDate : null,
+      recordDate
     ]
   );
 
   await logAuditEvent({
-    userId: null,
-    staffId,
+    userId: auditMeta.userId || null,
     actionType: 'CREATE_MEDICAL_RECORD',
-    resource: 'medicalrecord',
-    resourceId: medicalRecordId,
-    details: { recordReference, inmateId: data.inmate_id }
+    ipAddress: auditMeta.ipAddress || null,
+    userAgent: auditMeta.userAgent || null,
+    details: { medicalRecordId, recordReference, inmateId, prisonId, staffId }
   });
 
   return getMedicalRecordById(medicalRecordId, prisonId);
 }
 
 /**
- * Updates an existing medical record
+ * Updates an existing medical record (explicit field updates so empty strings clear nullable columns safely)
  */
-async function updateMedicalRecord(recordId, data, staffId, prisonId) {
+async function updateMedicalRecord(recordId, data, staffId, prisonId, auditMeta = {}) {
   await getMedicalRecordById(recordId, prisonId);
 
-  await pool.query(
-    `UPDATE medicalrecord SET
-      blood_group = COALESCE(?, blood_group),
-      allergies = COALESCE(?, allergies),
-      medical_conditions = COALESCE(?, medical_conditions),
-      medical_history = COALESCE(?, medical_history),
-      current_medications = COALESCE(?, current_medications),
-      diagnosis = COALESCE(?, diagnosis),
-      checkup_details = COALESCE(?, checkup_details),
-      treatment_details = COALESCE(?, treatment_details),
-      medical_notes = COALESCE(?, medical_notes),
-      status = COALESCE(?, status),
-      last_checkup_date = COALESCE(?, last_checkup_date),
-      next_checkup_date = COALESCE(?, next_checkup_date),
-      assigned_medical_officer_id = COALESCE(?, assigned_medical_officer_id)
-    WHERE medical_record_id = ? AND prison_id = ?`,
-    [
-      data.blood_group,
-      data.allergies,
-      data.medical_conditions,
-      data.medical_history,
-      data.current_medications,
-      data.diagnosis,
-      data.checkup_details,
-      data.treatment_details,
-      data.medical_notes,
-      data.status,
-      data.last_checkup_date,
-      data.next_checkup_date,
-      staffId,
-      recordId,
-      prisonId
-    ]
+  const { lastDate, nextDate } = validateClinicalFields(data, { isCreate: false });
+
+  const updates = [];
+  const params = [];
+
+  const textColumns = [
+    'allergies',
+    'medical_conditions',
+    'medical_history',
+    'current_medications',
+    'diagnosis',
+    'checkup_details',
+    'treatment_details',
+    'medical_notes'
+  ];
+
+  for (const col of textColumns) {
+    if (Object.prototype.hasOwnProperty.call(data, col)) {
+      updates.push(`${col} = ?`);
+      params.push(nullIfBlank(data[col]));
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(data, 'blood_group')) {
+    const bg = nullIfBlank(data.blood_group);
+    updates.push('blood_group = ?');
+    params.push(bg ? bg.toUpperCase() : null);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(data, 'status')) {
+    const st = nullIfBlank(data.status);
+    if (!st) {
+      throw AppError.badRequest('Record status cannot be empty.');
+    }
+    updates.push('status = ?');
+    params.push(st.toUpperCase());
+  }
+
+  if (Object.prototype.hasOwnProperty.call(data, 'last_checkup_date')) {
+    updates.push('last_checkup_date = ?');
+    params.push(lastDate);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(data, 'next_checkup_date')) {
+    updates.push('next_checkup_date = ?');
+    params.push(nextDate);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(data, 'record_date')) {
+    const recDate = normalizeDate(data.record_date, 'Record Date');
+    if (recDate) {
+      updates.push('record_date = ?');
+      params.push(recDate);
+    }
+  }
+
+  if (updates.length === 0) {
+    throw AppError.badRequest('No valid fields provided to update.');
+  }
+
+  updates.push('assigned_medical_officer_id = ?');
+  params.push(staffId);
+
+  params.push(recordId, prisonId);
+
+  await pool.execute(
+    `UPDATE medicalrecord SET ${updates.join(', ')} WHERE medical_record_id = ? AND prison_id = ?`,
+    params
   );
 
   await logAuditEvent({
-    userId: null,
-    staffId,
+    userId: auditMeta.userId || null,
     actionType: 'UPDATE_MEDICAL_RECORD',
-    resource: 'medicalrecord',
-    resourceId: recordId,
-    details: { recordId, updatedFields: Object.keys(data) }
+    ipAddress: auditMeta.ipAddress || null,
+    userAgent: auditMeta.userAgent || null,
+    details: { recordId, prisonId, staffId, updatedFields: Object.keys(data) }
   });
 
   return getMedicalRecordById(recordId, prisonId);
 }
 
 /**
-/**
- * Lists health assessments (Deprecated & Safely Removed)
+ * Status-based deactivation/archiving or reactivation (preserves clinical audit history)
  */
-async function listAssessments({ page = 1, limit = 15 } = {}) {
-  return {
-    assessments: [],
-    pagination: {
-      total: 0,
-      page: Number(page) || 1,
-      limit: Number(limit) || 15,
-      totalPages: 0
+async function updateMedicalRecordStatus(recordId, newStatus, reason, staffId, prisonId, auditMeta = {}) {
+  const existing = await getMedicalRecordById(recordId, prisonId);
+  const normalizedStatus = nullIfBlank(newStatus)?.toUpperCase();
+  if (!normalizedStatus || !VALID_RECORD_STATUSES.has(normalizedStatus)) {
+    throw AppError.badRequest('Invalid record status. Allowed values: ACTIVE, MONITORED, ARCHIVED.');
+  }
+
+  if (existing.status === normalizedStatus) {
+    return existing;
+  }
+
+  await pool.execute(
+    `UPDATE medicalrecord
+     SET status = ?, assigned_medical_officer_id = ?
+     WHERE medical_record_id = ? AND prison_id = ?`,
+    [normalizedStatus, staffId, recordId, prisonId]
+  );
+
+  await logAuditEvent({
+    userId: auditMeta.userId || null,
+    actionType: normalizedStatus === 'ARCHIVED' ? 'ARCHIVE_MEDICAL_RECORD' : 'UPDATE_MEDICAL_RECORD_STATUS',
+    ipAddress: auditMeta.ipAddress || null,
+    userAgent: auditMeta.userAgent || null,
+    details: {
+      recordId,
+      previousStatus: existing.status,
+      newStatus: normalizedStatus,
+      reason: nullIfBlank(reason),
+      prisonId,
+      staffId
     }
-  };
+  });
+
+  return getMedicalRecordById(recordId, prisonId);
 }
 
 /**
- * Creates a health assessment (Deprecated & Safely Removed)
- */
-async function createAssessment() {
-  return { success: true, message: 'Medical assessment module has been removed.' };
-}
-
-/**
- * Aggregates complete organized clinical medical history for an inmate
+ * Aggregates complete chronological clinical medical history for an inmate from `medicalrecord`
  */
 async function getInmateMedicalHistory(inmateId, prisonId) {
-  // Master record
-  const [master] = await pool.query(
-    `SELECT m.*, i.inmate_number, CONCAT(i.first_name, ' ', i.last_name) AS inmate_name,
-            i.date_of_birth, i.gender
+  const [inmateRows] = await pool.query(
+    `SELECT
+      i.inmate_id,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS inmate_name,
+      DATE_FORMAT(i.date_of_birth, '%Y-%m-%d') AS date_of_birth,
+      i.gender,
+      i.photo,
+      DATE_FORMAT(i.admission_date, '%Y-%m-%d') AS admission_date,
+      i.inmate_status,
+      i.legal_status,
+      p.prison_id,
+      p.prison_name,
+      c.cell_number,
+      c.block
      FROM inmate i
-     LEFT JOIN medicalrecord m ON i.inmate_id = m.inmate_id
+     JOIN prison p ON i.prison_id = p.prison_id
+     LEFT JOIN cell c ON i.cell_id = c.cell_id
      WHERE i.inmate_id = ? AND i.prison_id = ?`,
     [inmateId, prisonId]
   );
 
-  if (!master.length) {
-    throw new Error('Inmate not found or not in authorized prison facility.');
+  if (!inmateRows.length) {
+    throw AppError.notFound('Inmate not found or not in authorized prison facility.');
   }
 
+  const [records] = await pool.query(
+    `SELECT
+      m.medical_record_id, m.record_reference, m.inmate_id, m.prison_id, m.assigned_medical_officer_id,
+      m.blood_group, m.allergies, m.medical_conditions, m.medical_history,
+      m.current_medications, m.diagnosis, m.checkup_details, m.treatment_details,
+      m.medical_notes, m.status,
+      DATE_FORMAT(m.last_checkup_date, '%Y-%m-%d') AS last_checkup_date,
+      DATE_FORMAT(m.next_checkup_date, '%Y-%m-%d') AS next_checkup_date,
+      DATE_FORMAT(m.record_date, '%Y-%m-%d') AS record_date,
+      m.created_at, m.updated_at,
+      s.full_name AS assigned_officer_name, s.designation AS assigned_officer_designation
+     FROM medicalrecord m
+     LEFT JOIN staff s ON m.assigned_medical_officer_id = s.staff_id
+     WHERE m.inmate_id = ? AND m.prison_id = ?
+     ORDER BY COALESCE(m.last_checkup_date, m.record_date) DESC, m.created_at DESC`,
+    [inmateId, prisonId]
+  );
+
+  const latestRecord = records[0] || null;
+  const inmateSummary = {
+    ...inmateRows[0],
+    blood_group: latestRecord?.blood_group || null,
+    allergies: latestRecord?.allergies || null,
+    medical_conditions: latestRecord?.medical_conditions || null,
+    latest_diagnosis: latestRecord?.diagnosis || null
+  };
+
   return {
-    inmate: master[0],
+    inmate: inmateSummary,
+    records,
+    treatments: records.filter((r) => Boolean(r.treatment_details || r.current_medications)),
     assessments: [],
-    treatments: [],
     medications: [],
     appointments: [],
     emergencies: [],
@@ -353,117 +726,131 @@ async function getInmateMedicalHistory(inmateId, prisonId) {
 }
 
 /**
- * Appointments (Deprecated & Safely Removed)
- */
-async function listAppointments({ page = 1, limit = 15 } = {}) {
-  return {
-    appointments: [],
-    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
-  };
-}
-
-async function scheduleAppointment() {
-  return { success: true, message: 'Medical appointment module has been removed.' };
-}
-
-async function updateAppointmentStatus() {
-  return { success: true, message: 'Medical appointment module has been removed.' };
-}
-
-/**
- * Medications (Deprecated & Safely Removed)
- */
-async function listMedications({ page = 1, limit = 15 } = {}) {
-  return {
-    medications: [],
-    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
-  };
-}
-
-async function prescribeMedication() {
-  return { success: true, message: 'Medical medication module has been removed.' };
-}
-
-async function updateMedicationStatus() {
-  return { success: true, message: 'Medical medication module has been removed.' };
-}
-
-/**
- * Emergencies (Deprecated & Safely Removed)
- */
-async function listEmergencies({ page = 1, limit = 15 } = {}) {
-  return {
-    emergencies: [],
-    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
-  };
-}
-
-async function createEmergency() {
-  return { success: true, message: 'Medical emergency module has been removed.' };
-}
-
-async function updateEmergency() {
-  return { success: true, message: 'Medical emergency module has been removed.' };
-}
-
-/**
- * Hospital Referrals (Deprecated & Safely Removed)
- */
-async function listReferrals({ page = 1, limit = 15 } = {}) {
-  return {
-    referrals: [],
-    pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 }
-  };
-}
-
-async function createReferral() {
-  return { success: true, message: 'Medical referral module has been removed.' };
-}
-
-async function updateReferral() {
-  return { success: true, message: 'Medical referral module has been removed.' };
-}
-
-/**
- * Generates clinical reports (medical records only)
+ * Generates real clinical reports strictly from `medicalrecord` and `inmate`
  */
 async function getMedicalReports({ prisonId, reportType = 'RECORDS', startDate, endDate }) {
-  const start = startDate || '2026-01-01';
-  const end = endDate || new Date().toISOString().split('T')[0];
+  const start = startDate ? normalizeDate(startDate, 'Start Date') : '2026-01-01';
+  const end = endDate ? normalizeDate(endDate, 'End Date') : new Date().toISOString().split('T')[0];
 
-  let data = [];
-  let summary = {};
+  const [summaryRow] = await pool.query(
+    `SELECT
+      COUNT(*) AS totalMedicalProfiles,
+      SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS activeRecords,
+      SUM(CASE WHEN status = 'MONITORED' THEN 1 ELSE 0 END) AS monitoredRecords,
+      SUM(CASE WHEN status = 'ARCHIVED' THEN 1 ELSE 0 END) AS archivedRecords,
+      SUM(CASE WHEN (treatment_details IS NOT NULL AND TRIM(treatment_details) <> '')
+        OR (current_medications IS NOT NULL AND TRIM(current_medications) <> '') THEN 1 ELSE 0 END) AS treatmentsAdministered,
+      SUM(CASE WHEN status IN ('ACTIVE', 'MONITORED') AND ${ATTENTION_CONDITION_SQL.replace(/m\./g, '')} THEN 1 ELSE 0 END) AS requiringAttention
+     FROM medicalrecord
+     WHERE prison_id = ? AND record_date BETWEEN ? AND ?`,
+    [prisonId, start, end]
+  );
 
-  // General clinical summary using retained tables
-  const [records] = await pool.query('SELECT COUNT(*) AS c FROM medicalrecord WHERE prison_id = ?', [prisonId]);
-  summary = {
-    totalMedicalProfiles: records[0]?.c || 0,
-    treatmentsAdministered: 0,
-    appointmentsConducted: 0,
-    assessmentsLogged: 0,
-    emergenciesResponded: 0,
-    referralsFacilitated: 0
-  };
+  const normalizedType = String(reportType || 'RECORDS').toUpperCase();
+  const extraWhere = [];
+  if (normalizedType === 'TREATMENTS') {
+    extraWhere.push(
+      `((m.treatment_details IS NOT NULL AND TRIM(m.treatment_details) <> '') OR (m.current_medications IS NOT NULL AND TRIM(m.current_medications) <> ''))`
+    );
+  } else if (normalizedType === 'ATTENTION_REQUIRED') {
+    extraWhere.push(`m.status IN ('ACTIVE', 'MONITORED') AND ${ATTENTION_CONDITION_SQL}`);
+  } else if (normalizedType === 'ACTIVE_CASES') {
+    extraWhere.push(`m.status IN ('ACTIVE', 'MONITORED')`);
+  }
+
+  const extraSql = extraWhere.length ? `AND ${extraWhere.join(' AND ')}` : '';
+
+  const [data] = await pool.query(
+    `SELECT
+      m.medical_record_id,
+      m.record_reference,
+      m.inmate_id,
+      i.inmate_number,
+      COALESCE(NULLIF(TRIM(i.full_name), ''), CONCAT(i.first_name, ' ', i.last_name)) AS inmate_name,
+      m.blood_group,
+      m.allergies,
+      m.medical_conditions,
+      m.diagnosis,
+      m.treatment_details,
+      m.current_medications,
+      m.status,
+      DATE_FORMAT(m.record_date, '%Y-%m-%d') AS record_date,
+      DATE_FORMAT(m.last_checkup_date, '%Y-%m-%d') AS last_checkup_date,
+      DATE_FORMAT(m.next_checkup_date, '%Y-%m-%d') AS next_checkup_date,
+      s.full_name AS assigned_officer_name
+     FROM medicalrecord m
+     JOIN inmate i ON m.inmate_id = i.inmate_id
+     LEFT JOIN staff s ON m.assigned_medical_officer_id = s.staff_id
+     WHERE m.prison_id = ? AND m.record_date BETWEEN ? AND ?
+     ${extraSql}
+     ORDER BY m.record_date DESC, m.updated_at DESC`,
+    [prisonId, start, end]
+  );
 
   return {
-    reportType,
+    reportType: normalizedType,
     dateRange: { startDate: start, endDate: end },
-    summary,
+    summary: {
+      totalMedicalProfiles: Number(summaryRow[0]?.totalMedicalProfiles || 0),
+      activeRecords: Number(summaryRow[0]?.activeRecords || 0),
+      monitoredRecords: Number(summaryRow[0]?.monitoredRecords || 0),
+      archivedRecords: Number(summaryRow[0]?.archivedRecords || 0),
+      treatmentsAdministered: Number(summaryRow[0]?.treatmentsAdministered || 0),
+      requiringAttention: Number(summaryRow[0]?.requiringAttention || 0)
+    },
     data
   };
 }
 
-/**
- * Medical Notifications (Deprecated & Safely Removed)
- */
+// Legacy stub exports retained for removed routes/tests compatibility
+async function listAssessments({ page = 1, limit = 15 } = {}) {
+  return { assessments: [], pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 } };
+}
+async function createAssessment() {
+  return { success: true, message: 'Medical assessment module has been removed.' };
+}
+async function listAppointments({ page = 1, limit = 15 } = {}) {
+  return { appointments: [], pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 } };
+}
+async function scheduleAppointment() {
+  return { success: true, message: 'Medical appointment module has been removed.' };
+}
+async function updateAppointmentStatus() {
+  return { success: true, message: 'Medical appointment module has been removed.' };
+}
+async function listMedications({ page = 1, limit = 15 } = {}) {
+  return { medications: [], pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 } };
+}
+async function prescribeMedication() {
+  return { success: true, message: 'Medical medication module has been removed.' };
+}
+async function updateMedicationStatus() {
+  return { success: true, message: 'Medical medication module has been removed.' };
+}
+async function listEmergencies({ page = 1, limit = 15 } = {}) {
+  return { emergencies: [], pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 } };
+}
+async function createEmergency() {
+  return { success: true, message: 'Medical emergency module has been removed.' };
+}
+async function updateEmergency() {
+  return { success: true, message: 'Medical emergency module has been removed.' };
+}
+async function listReferrals({ page = 1, limit = 15 } = {}) {
+  return { referrals: [], pagination: { total: 0, page: Number(page) || 1, limit: Number(limit) || 15, totalPages: 0 } };
+}
+async function createReferral() {
+  return { success: true, message: 'Medical referral module has been removed.' };
+}
+async function updateReferral() {
+  return { success: true, message: 'Medical referral module has been removed.' };
+}
 async function getNotifications() {
   return { notifications: [], unreadCount: 0 };
 }
-
 async function markNotificationRead() {
   return { success: true };
 }
-
 async function markAllNotificationsRead() {
   return { success: true };
 }
@@ -477,6 +864,7 @@ module.exports = {
   getMedicalRecordById,
   createMedicalRecord,
   updateMedicalRecord,
+  updateMedicalRecordStatus,
   listAssessments,
   createAssessment,
   getInmateMedicalHistory,
